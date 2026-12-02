@@ -36,12 +36,6 @@ namespace TaskbarWidget.App
             AppDomain.CurrentDomain.ProcessExit += (_, __) =>
                 AppPaths.Log("process exit");
 
-            if (HandleRegistrationCommand(e.Args))
-            {
-                Shutdown();
-                return;
-            }
-
             _mutex = new Mutex(true, "TaskbarWidget.App.SingleInstance", out var created);
             if (!created)
             {
@@ -100,99 +94,12 @@ namespace TaskbarWidget.App
                 ShowStrip();
             }
 
-            RegisterDeskbandAtStartup();
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => _ = _panel.PrewarmAsync()));
 
             if (e.Args.Any(a => a.Equals("--panel", StringComparison.OrdinalIgnoreCase)))
             {
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => _panel.ShowPanel()));
             }
-        }
-
-        private void RegisterDeskbandAtStartup()
-        {
-            var result = DeskbandRegistration.Register();
-            AppPaths.Log(result.Replace(Environment.NewLine, " | "));
-
-            if (!result.StartsWith("任务栏栏已注册", StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            var shown = DeskbandRegistration.ShowOnTaskbar();
-            AppPaths.Log("show deskband: " + shown);
-
-            if (!shown.StartsWith("已请求", StringComparison.Ordinal) &&
-                !shown.StartsWith("当前系统不支持", StringComparison.Ordinal))
-            {
-                ShowToolbarHintOnce();
-            }
-        }
-
-        private void ShowToolbarHintOnce()
-        {
-            try
-            {
-                using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\TaskbarWidget"))
-                {
-                    if (key.GetValue("ToolbarHintShown") != null)
-                    {
-                        return;
-                    }
-
-                    key.SetValue("ToolbarHintShown", 1, Microsoft.Win32.RegistryValueKind.DWord);
-                }
-            }
-            catch
-            {
-                return;
-            }
-
-            _tray?.ShowBalloonTip(
-                6000,
-                "TaskbarWidget",
-                "任务栏栏已注册。若任务栏没有显示，请右键任务栏 → 工具栏 → 勾选 TaskbarWidget。",
-                Forms.ToolTipIcon.Info);
-        }
-
-        private bool HandleRegistrationCommand(string[] args)
-        {
-            bool Has(string name) => args.Any(arg => arg.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-            if (Has("--register") || Has("/register"))
-            {
-                EmbeddedAssets.EnsureExtracted();
-                var message = DeskbandRegistration.Register() +
-                              Environment.NewLine + Environment.NewLine +
-                              DeskbandRegistration.ShowOnTaskbar();
-                if (Has("--restart-explorer"))
-                {
-                    message += Environment.NewLine + Environment.NewLine + DeskbandRegistration.RestartExplorer();
-                }
-
-                MessageBox.Show(message, "TaskbarWidget");
-                return true;
-            }
-
-            if (Has("--unregister") || Has("/unregister"))
-            {
-                var message = DeskbandRegistration.Unregister();
-                if (Has("--restart-explorer"))
-                {
-                    message += Environment.NewLine + Environment.NewLine + DeskbandRegistration.RestartExplorer();
-                }
-
-                MessageBox.Show(message, "TaskbarWidget");
-                return true;
-            }
-
-            if (Has("--restart-explorer"))
-            {
-                MessageBox.Show(DeskbandRegistration.RestartExplorer(), "TaskbarWidget");
-                return true;
-            }
-
-            return false;
         }
 
         private Forms.ContextMenuStrip BuildMenu()
@@ -220,30 +127,6 @@ namespace TaskbarWidget.App
 
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("下载 WebView2 运行库", null, (_, __) => WebViewRuntime.OpenDownloadPage());
-            menu.Items.Add("注册/修复任务栏栏", null, (_, __) =>
-            {
-                EmbeddedAssets.EnsureExtracted();
-                MessageBox.Show(
-                    DeskbandRegistration.Register() + Environment.NewLine + Environment.NewLine +
-                    DeskbandRegistration.ShowOnTaskbar(),
-                    "TaskbarWidget");
-            });
-            menu.Items.Add("卸载任务栏栏", null, (_, __) =>
-                MessageBox.Show(DeskbandRegistration.Unregister(), "TaskbarWidget"));
-            menu.Items.Add("重启资源管理器", null, (_, __) =>
-            {
-                if (MessageBox.Show(
-                        "重启资源管理器会关闭当前所有资源管理器窗口，是否继续？",
-                        "TaskbarWidget",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question) != MessageBoxResult.Yes)
-                {
-                    return;
-                }
-
-                MessageBox.Show(DeskbandRegistration.RestartExplorer(), "TaskbarWidget");
-            });
-            menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("清除所有股票数据", null, (_, __) =>
             {
                 if (MessageBox.Show(

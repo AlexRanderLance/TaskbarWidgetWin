@@ -39,7 +39,7 @@ namespace TaskbarWidget.App
             _prompted = true;
             var result = MessageBox.Show(
                 "未检测到 Microsoft Edge WebView2 Runtime。\n\n" +
-                "面板界面依赖该组件；任务栏栏和托盘功能不受影响。\n\n" +
+                "面板界面依赖该组件；悬浮轮播条和托盘功能不受影响。\n\n" +
                 "是否打开微软官方下载页面？安装完成后请重启 TaskbarWidget。",
                 "TaskbarWidget",
                 MessageBoxButton.YesNo,

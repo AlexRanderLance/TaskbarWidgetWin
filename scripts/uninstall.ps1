@@ -30,4 +30,4 @@ if ($RestartExplorer) {
     Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host '已卸载 TaskbarWidget 任务栏组件。' -ForegroundColor Green
+Write-Host '已退出 TaskbarWidget 并清理旧版任务栏组件注册。' -ForegroundColor Green

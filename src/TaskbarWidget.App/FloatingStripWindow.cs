@@ -18,6 +18,11 @@ namespace TaskbarWidget.App
     public sealed class FloatingStripWindow : Window
     {
         private const double NameWidth = 64;
+        private const double SparkWidth = 52;
+        private const double PriceWidth = 56;
+        private const double PercentWidth = 50;
+        private const double SeparatorWidth = 9;
+        private const double NameHeight = 20;
         private static readonly Brush NameBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));
         private static readonly Brush UpBrush = new SolidColorBrush(Color.FromRgb(248, 113, 113));
         private static readonly Brush DownBrush = new SolidColorBrush(Color.FromRgb(74, 222, 128));
@@ -28,12 +33,13 @@ namespace TaskbarWidget.App
         private readonly Action _openMenu;
         private readonly Border _root;
         private readonly Grid _quotePanel;
-        private readonly Grid _nameHost;
+        private readonly Canvas _nameHost;
         private readonly TextBlock _nameText;
         private readonly TranslateTransform _nameShift = new TranslateTransform();
         private readonly Polyline _sparkLine;
         private readonly TextBlock _priceText;
         private readonly TextBlock _pctText;
+        private readonly Rectangle[] _separators;
         private readonly TranslateTransform _panelShift = new TranslateTransform();
         private readonly DispatcherTimer _dataTimer;
         private readonly DispatcherTimer _rotateTimer;
@@ -54,7 +60,7 @@ namespace TaskbarWidget.App
             _openMenu = openMenu;
 
             Title = "TaskbarWidget Strip";
-            Width = 270;
+            Width = NameWidth + SparkWidth + PriceWidth + PercentWidth + SeparatorWidth * 3 + 22;
             Height = 34;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
@@ -69,18 +75,20 @@ namespace TaskbarWidget.App
                 ClipToBounds = true,
                 RenderTransform = _panelShift
             };
-            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(NameWidth + 6) });
-            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
-            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(NameWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SeparatorWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SparkWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SeparatorWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PriceWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SeparatorWidth) });
+            _quotePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(PercentWidth) });
 
-            _nameHost = new Grid
+            _nameHost = new Canvas
             {
                 Width = NameWidth,
+                Height = NameHeight,
                 ClipToBounds = true,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
             _nameText = new TextBlock
             {
@@ -95,7 +103,7 @@ namespace TaskbarWidget.App
 
             _sparkLine = new Polyline
             {
-                Width = 52,
+                Width = SparkWidth,
                 Height = 20,
                 Stretch = Stretch.None,
                 StrokeThickness = 1.6,
@@ -103,10 +111,9 @@ namespace TaskbarWidget.App
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0),
                 Visibility = Visibility.Collapsed
             };
-            Grid.SetColumn(_sparkLine, 1);
+            Grid.SetColumn(_sparkLine, 2);
 
             _priceText = new TextBlock
             {
@@ -114,11 +121,10 @@ namespace TaskbarWidget.App
                 FontSize = 12,
                 FontWeight = FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center,
-                TextAlignment = TextAlignment.Right,
-                MinWidth = 46,
-                Margin = new Thickness(0, 0, 8, 0)
+                TextAlignment = TextAlignment.Center,
+                Width = PriceWidth
             };
-            Grid.SetColumn(_priceText, 3);
+            Grid.SetColumn(_priceText, 4);
 
             _pctText = new TextBlock
             {
@@ -126,15 +132,26 @@ namespace TaskbarWidget.App
                 FontSize = 12,
                 FontWeight = FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center,
-                TextAlignment = TextAlignment.Right,
-                MinWidth = 50
+                TextAlignment = TextAlignment.Center,
+                Width = PercentWidth
             };
-            Grid.SetColumn(_pctText, 4);
+            Grid.SetColumn(_pctText, 6);
+
+            _separators = new[]
+            {
+                CreateSeparator(1),
+                CreateSeparator(3),
+                CreateSeparator(5)
+            };
 
             _quotePanel.Children.Add(_nameHost);
             _quotePanel.Children.Add(_sparkLine);
             _quotePanel.Children.Add(_priceText);
             _quotePanel.Children.Add(_pctText);
+            foreach (var separator in _separators)
+            {
+                _quotePanel.Children.Add(separator);
+            }
 
             _root = new Border
             {
@@ -211,13 +228,26 @@ namespace TaskbarWidget.App
                 _renderedName = null;
                 _nameText.Text = "暂无自选股";
                 _nameText.Foreground = FlatBrush;
+                _nameText.Width = NameWidth;
+                _nameText.TextAlignment = TextAlignment.Center;
+                Canvas.SetLeft(_nameText, 0);
+                Canvas.SetTop(_nameText, 2);
                 _nameShift.BeginAnimation(TranslateTransform.XProperty, null);
                 _nameShift.X = 0;
                 _priceText.Text = string.Empty;
                 _pctText.Text = string.Empty;
                 _sparkLine.Points = null;
                 _sparkLine.Visibility = Visibility.Collapsed;
+                foreach (var separator in _separators)
+                {
+                    separator.Visibility = Visibility.Collapsed;
+                }
                 return;
+            }
+
+            foreach (var separator in _separators)
+            {
+                separator.Visibility = Visibility.Visible;
             }
 
             var quote = _items[_index % _items.Count];
@@ -242,19 +272,43 @@ namespace TaskbarWidget.App
             RenderSpark(quote, brush);
         }
 
+        private static Rectangle CreateSeparator(int column)
+        {
+            var separator = new Rectangle
+            {
+                Width = 1,
+                Height = 12,
+                Fill = new SolidColorBrush(Color.FromArgb(70, 148, 163, 184)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            Grid.SetColumn(separator, column);
+            return separator;
+        }
+
         private void StartNameScroll(string name)
         {
             _nameShift.BeginAnimation(TranslateTransform.XProperty, null);
             _nameShift.X = 0;
             _nameText.Text = name ?? string.Empty;
+
+            _nameText.Width = double.NaN;
+            _nameText.TextAlignment = TextAlignment.Left;
             _nameText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
 
-            var overflow = _nameText.DesiredSize.Width - NameWidth + 3;
+            var textWidth = _nameText.DesiredSize.Width;
+            _nameText.Width = textWidth;
+            Canvas.SetTop(_nameText, Math.Max(0, (NameHeight - _nameText.DesiredSize.Height) / 2));
+
+            var overflow = textWidth - NameWidth + 3;
             if (overflow <= 1)
             {
+                Canvas.SetLeft(_nameText, Math.Max(0, (NameWidth - textWidth) / 2));
                 return;
             }
 
+            Canvas.SetLeft(_nameText, 0);
             var animation = new DoubleAnimation(0, -overflow,
                 TimeSpan.FromSeconds(Math.Max(2.2, overflow / 16.0)))
             {

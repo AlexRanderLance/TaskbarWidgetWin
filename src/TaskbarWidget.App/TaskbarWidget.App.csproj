@@ -17,7 +17,6 @@
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
-    <DeskbandDllForApp Condition="'$(DeskbandDllForApp)' == ''">$(MSBuildThisFileDirectory)..\TaskbarWidget.Deskband\bin\$(Configuration)\net48\TaskbarWidget.Deskband.dll</DeskbandDllForApp>
   </PropertyGroup>
 
   <ItemGroup>
@@ -29,7 +28,6 @@
 
   <ItemGroup>
     <Reference Include="System.Net.Http" />
-    <ProjectReference Include="..\TaskbarWidget.Deskband\TaskbarWidget.Deskband.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -37,7 +35,6 @@
     <EmbeddedResource Include="..\Ui\style.css" LogicalName="TaskbarWidget.App.Ui.style.css" />
     <EmbeddedResource Include="..\Ui\app.js" LogicalName="TaskbarWidget.App.Ui.app.js" />
     <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" LogicalName="TaskbarWidget.WebView2Loader.dll" Condition="Exists('$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll')" />
-    <EmbeddedResource Include="$(DeskbandDllForApp)" LogicalName="TaskbarWidget.Deskband.dll" Condition="Exists('$(DeskbandDllForApp)')" />
   </ItemGroup>
 
 </Project>

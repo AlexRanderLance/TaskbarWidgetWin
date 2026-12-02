@@ -1,5 +1,4 @@
 ﻿param(
-    [switch]$RestartExplorer,
     [switch]$NoStart
 )
 
@@ -18,10 +17,5 @@ if (-not $NoStart) {
     Start-Process -FilePath $app
 }
 
-if ($RestartExplorer) {
-    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-}
-
 Write-Host 'TaskbarWidget 已启动。' -ForegroundColor Green
-Write-Host '程序会自动释放并注册 Deskband，无需手动执行注册命令。'
-Write-Host '若任务栏没有显示，请右键任务栏 -> 工具栏 -> 勾选 TaskbarWidget。'
+Write-Host '悬浮轮播条与托盘面板会随程序启动。'

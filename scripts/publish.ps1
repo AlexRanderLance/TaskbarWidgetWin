@@ -9,11 +9,7 @@ if (Test-Path "$env:USERPROFILE\.local\lib\dotnet\dotnet.exe") {
 
 Push-Location $root
 try {
-    & $dotnet build 'src\TaskbarWidget.Deskband\TaskbarWidget.Deskband.csproj' -c Release
-    if ($LASTEXITCODE -ne 0) { throw 'Deskband 构建失败' }
-
-    $deskbandDll = Join-Path $root 'src\TaskbarWidget.Deskband\bin\Release\net48\TaskbarWidget.Deskband.dll'
-    & $dotnet build 'src\TaskbarWidget.App\TaskbarWidget.App.csproj' -c Release "/p:DeskbandDllForApp=$deskbandDll"
+    & $dotnet build 'src\TaskbarWidget.App\TaskbarWidget.App.csproj' -c Release
     if ($LASTEXITCODE -ne 0) { throw '主程序构建失败' }
 }
 finally {
@@ -30,4 +26,4 @@ Write-Host ''
 Write-Host '发布完成：' -ForegroundColor Green
 Write-Host "  $release\TaskbarWidget.exe"
 Write-Host ''
-Write-Host 'Deskband DLL 已打包进主程序，运行时自动释放并注册。'
+Write-Host '界面资源与 WebView2 Loader 已打包进主程序，运行时自动释放。'

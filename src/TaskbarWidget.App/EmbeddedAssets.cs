@@ -17,18 +17,12 @@ namespace TaskbarWidget.App
             get { return Path.Combine(AppPaths.Root, "Runtime"); }
         }
 
-        public static string DeskbandDllPath
-        {
-            get { return Path.Combine(AppPaths.Root, "Deskband", "TaskbarWidget.Deskband.dll"); }
-        }
-
         public static void EnsureExtracted()
         {
             Extract("TaskbarWidget.App.Ui.index.html", Path.Combine(UiDirectory, "index.html"));
             Extract("TaskbarWidget.App.Ui.style.css", Path.Combine(UiDirectory, "style.css"));
             Extract("TaskbarWidget.App.Ui.app.js", Path.Combine(UiDirectory, "app.js"));
             Extract("TaskbarWidget.WebView2Loader.dll", Path.Combine(LoaderDirectory, "WebView2Loader.dll"));
-            Extract("TaskbarWidget.Deskband.dll", DeskbandDllPath);
         }
 
         private static void Extract(string resourceName, string targetPath)
@@ -71,8 +65,6 @@ namespace TaskbarWidget.App
             }
             catch (Exception ex)
             {
-                // Deskband DLL can be locked by explorer while it is loaded. Keep the old file and
-                // continue; registration still points at the same path.
                 AppPaths.Log("extract failed: " + targetPath + " -> " + ex.Message);
             }
         }
