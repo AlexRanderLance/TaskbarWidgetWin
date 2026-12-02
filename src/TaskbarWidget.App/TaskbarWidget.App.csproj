@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>TaskbarWidget</AssemblyName>
+    <RootNamespace>TaskbarWidget.App</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.0.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <DeskbandDllForApp Condition="'$(DeskbandDllForApp)' == ''">$(MSBuildThisFileDirectory)..\TaskbarWidget.Deskband\bin\$(Configuration)\net48\TaskbarWidget.Deskband.dll</DeskbandDllForApp>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" GeneratePathProperty="true" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
+    <PackageReference Include="Costura.Fody" Version="5.7.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Net.Http" />
+    <ProjectReference Include="..\TaskbarWidget.Deskband\TaskbarWidget.Deskband.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\Ui\index.html" LogicalName="TaskbarWidget.App.Ui.index.html" />
+    <EmbeddedResource Include="..\Ui\style.css" LogicalName="TaskbarWidget.App.Ui.style.css" />
+    <EmbeddedResource Include="..\Ui\app.js" LogicalName="TaskbarWidget.App.Ui.app.js" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" LogicalName="TaskbarWidget.WebView2Loader.dll" Condition="Exists('$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll')" />
+    <EmbeddedResource Include="$(DeskbandDllForApp)" LogicalName="TaskbarWidget.Deskband.dll" Condition="Exists('$(DeskbandDllForApp)')" />
+  </ItemGroup>
+
+</Project>

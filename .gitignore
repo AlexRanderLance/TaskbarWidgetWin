@@ -1,0 +1,15 @@
+# Build output
+src/**/bin/
+src/**/obj/
+.tmp/
+.vs/
+*.user
+*.suo
+*.pdb
+*.cache
+*.log
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+desktop.ini

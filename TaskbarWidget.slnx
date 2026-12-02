@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TaskbarWidget.App/TaskbarWidget.App.csproj" />
+    <Project Path="src/TaskbarWidget.Deskband/TaskbarWidget.Deskband.csproj" />
+  </Folder>
+</Solution>
