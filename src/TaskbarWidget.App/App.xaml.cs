@@ -18,6 +18,7 @@ namespace TaskbarWidget.App
         private LocalWebServer _webServer;
         private FloatingStripWindow _strip;
         private Forms.ToolStripMenuItem _stripItem;
+        private Forms.ToolStripMenuItem _topmostItem;
         private Forms.NotifyIcon _tray;
         private System.Drawing.Icon _trayIcon;
 
@@ -114,6 +115,24 @@ namespace TaskbarWidget.App
             _stripItem.Click += (_, __) => ToggleStrip();
             menu.Items.Add(_stripItem);
 
+            var stripSettings = StripSettingsStore.Load();
+            _topmostItem = new Forms.ToolStripMenuItem("悬浮轮播条置顶")
+            {
+                Checked = stripSettings.Topmost
+            };
+            _topmostItem.Click += (_, __) =>
+            {
+                var settings = StripSettingsStore.Load();
+                settings.Topmost = !settings.Topmost;
+                StripSettingsStore.Save(settings);
+                _topmostItem.Checked = settings.Topmost;
+                if (_strip != null)
+                {
+                    _strip.Topmost = settings.Topmost;
+                }
+            };
+            menu.Items.Add(_topmostItem);
+
             var startupItem = new Forms.ToolStripMenuItem("开机自动启动")
             {
                 Checked = StartupRegistration.IsEnabled
@@ -157,19 +176,24 @@ namespace TaskbarWidget.App
 
         private void ShowStrip()
         {
+            var settings = StripSettingsStore.Load();
             if (_strip == null)
             {
                 _strip = new FloatingStripWindow(_controller, () => _panel.ShowPanel(), ShowStripMenu);
             }
 
+            _strip.Topmost = settings.Topmost;
             _strip.Show();
             _strip.RefreshNow();
             if (_stripItem != null)
             {
                 _stripItem.Checked = true;
             }
+            if (_topmostItem != null)
+            {
+                _topmostItem.Checked = settings.Topmost;
+            }
 
-            var settings = StripSettingsStore.Load();
             settings.Enabled = true;
             StripSettingsStore.Save(settings);
         }

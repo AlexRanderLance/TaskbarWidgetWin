@@ -473,8 +473,11 @@ namespace TaskbarWidget.App
             {
                 SnapToEdges();
                 SavePosition();
-                Topmost = false;
-                Topmost = true;
+                if (Topmost)
+                {
+                    Topmost = false;
+                    Topmost = true;
+                }
                 return;
             }
 

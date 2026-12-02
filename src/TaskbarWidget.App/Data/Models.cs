@@ -174,6 +174,7 @@ namespace TaskbarWidget.App.Data
     public sealed class StripSettings
     {
         public bool Enabled { get; set; }
+        public bool Topmost { get; set; } = true;
         public double Left { get; set; } = -1;
         public double Top { get; set; } = -1;
     }
