@@ -46,6 +46,8 @@ namespace TaskbarWidget.App
             }
 
             AppPaths.Log("app start");
+            // 开机自动启动已开启时，让启动项指向当前运行的 exe（exe 换了位置也能跟着更新）
+            StartupRegistration.SyncToRunningProcess();
             EmbeddedAssets.EnsureExtracted();
             CoreWebView2Environment.SetLoaderDllFolderPath(EmbeddedAssets.LoaderDirectory);
 
