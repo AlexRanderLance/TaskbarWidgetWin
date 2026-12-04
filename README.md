@@ -92,7 +92,7 @@ TaskbarWidget 是一个轻量的 Windows 桌面行情工具：常驻托盘，用
 
 ## 快速开始
 
-1. 下载 [release/TaskbarWidget.exe](https://github.com/AlexRanderLance/TaskbarWidgetWin/raw/main/release/TaskbarWidget.exe)，或从仓库的 [release 目录](https://github.com/AlexRanderLance/TaskbarWidgetWin/tree/main/release) 获取。
+1. 到 [Releases](https://github.com/AlexRanderLance/TaskbarWidgetWin/releases/latest) 页面下载 `TaskbarWidget.exe`。
 2. 双击运行，托盘出现图标；首次启动会释放界面资源并预热 WebView2，稍等几秒即可。
 3. 右键托盘图标 → **显示悬浮轮播条**，它会出现在屏幕左下角。
 4. 左键托盘图标或悬浮轮播条打开面板，点击股票页右上角的添加图标搜索并添加股票。
@@ -179,6 +179,8 @@ release\
 
 界面 HTML/CSS/JS、WebView2 Loader 均已内置，运行时自动释放。
 
+`release/` 已加入 `.gitignore`，发布产物不提交到仓库，统一通过 [GitHub Releases](https://github.com/AlexRanderLance/TaskbarWidgetWin/releases) 分发。
+
 ## 项目结构
 
 ```text
@@ -191,8 +193,7 @@ TaskbarWidget/
 │  ├─ publish.ps1               # 构建并输出 release\TaskbarWidget.exe
 │  ├─ install.ps1               # 启动程序
 │  └─ uninstall.ps1             # 退出程序并清理旧版任务栏组件注册
-├─ docs/                        # README 截图
-└─ release/                     # 发布产物
+└─ docs/                        # README 截图
 ```
 
 ## 数据来源
