@@ -91,6 +91,9 @@ namespace TaskbarWidget.App.Data
         public string Name { get; set; } = string.Empty;
         public string EastSecid { get; set; } = string.Empty;
 
+        /// <summary>是否参与悬浮轮播条的轮播；默认加入（旧数据文件没有该字段时同样为 true）。</summary>
+        public bool ShowInStrip { get; set; } = true;
+
         [JsonIgnore]
         public string Secid
         {
@@ -171,6 +174,9 @@ namespace TaskbarWidget.App.Data
         public string WeatherText { get; set; } = string.Empty;
         public double WeatherTemp { get; set; }
         public List<StripQuote> Items { get; set; } = new List<StripQuote>();
+
+        /// <summary>没有可轮播的个股时显示的占位文字；为空表示使用默认的「暂无自选股」。</summary>
+        public string Placeholder { get; set; } = string.Empty;
     }
 
     public sealed class StripSettings

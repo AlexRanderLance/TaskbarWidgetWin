@@ -2,13 +2,14 @@
 // 文件名   : app.js
 // 所属项目 : TaskbarWidget（面板前端 src/Ui）
 // 功能说明 : 面板单页应用脚本。负责「股票 / 天气 / 剪贴板」三个页签与个股详情的渲染和
-//             交互（点击复制、删除、搜索过滤、内联二次确认、自选股拖拽排序），并通过
-//             WebView2 消息桥与主机 WidgetController 通信。
+//             交互（点击复制、删除、搜索过滤、内联二次确认、涨幅排序、轮播多选、
+//             自选股拖拽排序），并通过 WebView2 消息桥与主机 WidgetController 通信。
 //             运行模式：
 //               host —— WebView2 面板：window.chrome.webview 收发消息，功能完整
 //               web  —— 浏览器独立视图：仅股票，通过 /api/* 轮询
 //               demo —— 直接打开 index.html：内置演示数据，仅用于预览
-// 备注     : K 线 / 分时 / 十字线 / 缩放平移相关代码保持原样，不在本次改造范围内。
+// 备注     : * 分时图的十字线气泡显示时间、价格与涨幅（相对昨收）
+//             * 剪贴板的「表格」记录（Excel 等复制的单元格区域）在列表里按行列预览
 //------------------------------------------------------------------------------
 
 (() => {
@@ -63,8 +64,15 @@
   ];
   const TAB_KEY = 'tw.tab';
 
+  // 涨幅排序的本地存储键（取消排序时移除）
+  const SORT_KEY = 'tw.sort';
+
   // 剪贴板记录类型 → 中文名
-  const CLIP_KINDS = { text: '文本', link: '链接', file: '文件', image: '图片' };
+  const CLIP_KINDS = { text: '文本', link: '链接', table: '表格', file: '文件', image: '图片' };
+
+  // 列表中表格记录最多预览的行数与列数，完整内容见悬停提示
+  const CLIP_TABLE_ROWS = 3;
+  const CLIP_TABLE_COLS = 4;
 
   let state = {
     weather: null,
@@ -110,8 +118,12 @@
   let searchTimer = null;
   let toastTimer = null;
   let manageMode = false;
+  // 涨幅排序：none 自选顺序 / desc 从高到低 / asc 从低到高
+  let sortMode = 'none';
   let rowDrag = null;
   let suppressRowClick = false;
+  // 拖动排序期间到达的行情更新：先记下，动画结束后再重绘
+  let stateDirty = false;
   let host = false;
 
   const bridge = (() => {
@@ -212,7 +224,12 @@
     stock: '<polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/>',
     weather: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     clipboard: '<path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1z"/><path d="M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><path d="M9 12h6M9 16h4"/>',
+    table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16M15 4v16"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    // 涨幅排序：未排序（仅横条）/ 从高到低（向下箭头）/ 从低到高（向上箭头）
+    sort: '<path d="M4 7h16M4 12h10M4 17h5"/>',
+    sortDesc: '<path d="M7 5v13"/><path d="M3.5 14.5L7 18l3.5-3.5"/><path d="M14 6h6M14 12h5M14 18h4"/>',
+    sortAsc: '<path d="M7 19V6"/><path d="M3.5 9.5L7 6l3.5 3.5"/><path d="M14 6h6M14 12h5M14 18h4"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
     check: '<polyline points="5 12 10 17 19 7"/>',
@@ -446,11 +463,150 @@
   }
 
   /**
+   * 股票页要显示的自选股列表：开启涨幅排序且不在管理模式时按当前涨跌幅排序，否则保持自选顺序。
+   * @param {Array} stocks 自选顺序的个股行情。
+   * @returns {Array} 待渲染的个股列表；没有行情数据的个股排在末尾，涨跌幅相同的保持自选顺序。
+   */
+  function stocksForView(stocks) {
+    if (sortMode === 'none' || manageMode) return stocks;
+    const rank = quote => quote.price > 0 && Number.isFinite(Number(quote.changePercent))
+      ? Number(quote.changePercent)
+      : -Infinity;
+    return stocks
+      .map((quote, index) => ({ quote, index, rank: rank(quote) }))
+      .sort((a, b) => (sortMode === 'desc' ? b.rank - a.rank : a.rank - b.rank) || a.index - b.index)
+      .map(entry => entry.quote);
+  }
+
+  /**
+   * 涨幅排序开关的当前状态。
+   * @returns {{icon: string, title: string, label: string}} 图标名、按钮提示、底部状态文字。
+   */
+  function sortState() {
+    if (sortMode === 'desc') {
+      return { icon: 'sortDesc', title: '当前：涨幅从高到低，点击改为从低到高', label: '涨幅从高到低' };
+    }
+    if (sortMode === 'asc') {
+      return { icon: 'sortAsc', title: '当前：涨幅从低到高，点击取消排序', label: '涨幅从低到高' };
+    }
+    return { icon: 'sort', title: '按涨幅从高到低排序', label: '' };
+  }
+
+  /**
+   * 读取上次使用的涨幅排序方式，读取失败或未设置时为自选顺序。
+   * @returns {string} none / desc / asc。
+   */
+  function loadSort() {
+    try {
+      const saved = localStorage.getItem(SORT_KEY);
+      if (saved === 'desc' || saved === 'asc') return saved;
+    } catch {
+      // localStorage 不可用时使用默认值
+    }
+    return 'none';
+  }
+
+  /**
+   * 记住涨幅排序方式；取消排序时移除存储项。
+   */
+  function saveSort() {
+    try {
+      if (sortMode === 'none') localStorage.removeItem(SORT_KEY);
+      else localStorage.setItem(SORT_KEY, sortMode);
+    } catch {
+      // 存储不可用时忽略
+    }
+  }
+
+  /**
+   * 涨幅排序开关三态循环：取消 → 从高到低 → 从低到高 → 取消。
+   */
+  function cycleSort() {
+    sortMode = sortMode === 'none' ? 'desc' : sortMode === 'desc' ? 'asc' : 'none';
+    saveSort();
+    renderHome();
+  }
+
+  /**
+   * 个股是否参与悬浮条轮播；主机未下发该字段（旧版本数据）时默认勾选。
+   * @param {string} secid 个股标识。
+   * @returns {boolean} 是否轮播。
+   */
+  function isStripSelected(secid) {
+    const item = state.watchlist.find(entry => watchSecid(entry) === secid);
+    return !item || item.showInStrip !== false;
+  }
+
+  /**
+   * 更新本地自选列表里的轮播勾选状态，行情推送重绘时勾选保持一致。
+   * @param {string} secid 个股标识。
+   * @param {boolean} selected 是否轮播。
+   */
+  function applyStripSelected(secid, selected) {
+    const item = state.watchlist.find(entry => watchSecid(entry) === secid);
+    if (item) item.showInStrip = selected;
+  }
+
+  /**
+   * 勾选 / 取消一个个股的悬浮条轮播：先更新本地状态并重绘（轮播计数同步变化），再通知主机保存。
+   * @param {Element} box 被点击的多选框。
+   */
+  function toggleStrip(box) {
+    const secid = box.dataset.secid;
+    const next = !isStripSelected(secid);
+    applyStripSelected(secid, next);
+    if (host) bridge.post({ type: 'setStrip', secid, selected: next });
+    renderHome();
+  }
+
+  /**
+   * 全部加入 / 移出悬浮条轮播。
+   * @param {boolean} selected true 为全选，false 为全不选。
+   */
+  function setStripAll(selected) {
+    state.watchlist.forEach(item => { item.showInStrip = selected; });
+    if (host) bridge.post({ type: 'setStripAll', selected });
+    renderHome();
+  }
+
+  /**
+   * 记住自选股列表的滚动位置（以首个可见行为锚点），供重绘后恢复。
+   * @returns {object|null} 锚点信息；列表不存在或未滚动时为 null。
+   */
+  function captureListAnchor() {
+    const list = document.querySelector('.stock-rows');
+    if (!list || list.scrollTop <= 0) return null;
+    const top = list.getBoundingClientRect().top;
+    const rows = list.querySelectorAll('.stock-row');
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (rect.bottom > top + 1) return { secid: rows[i].dataset.secid, offset: rect.top - top };
+    }
+    return null;
+  }
+
+  /**
+   * 恢复 captureListAnchor 记录的滚动位置；锚点行已不存在时保持默认位置。
+   * @param {object|null} anchor 锚点信息。
+   */
+  function restoreListAnchor(anchor) {
+    const list = document.querySelector('.stock-rows');
+    if (!anchor || !list) return;
+    const row = list.querySelector('.stock-row[data-secid="' + anchor.secid + '"]');
+    if (!row) return;
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
+  }
+
+  /**
    * 渲染「股票」页：标题与工具按钮、8 个指数、自选股列表，以及可展开的添加面板。
+   *             开启涨幅排序时列表按涨跌幅显示；管理模式下行首显示轮播多选框并恢复自选顺序。
    */
   function renderStockTab() {
-    const stocks = getStocks();
+    const all = getStocks();
+    const stocks = stocksForView(all);
     const chips = indexChipsHtml();
+    const sort = sortState();
+    const stripCount = all.filter(quote => isStripSelected(quote.secid)).length;
 
     const rows = stocks.map(quote => {
       const actions = manageMode
@@ -460,14 +616,40 @@
           '<button class="mini-btn danger" data-action="remove" title="删除">×</button>' +
           '</div>'
         : '';
-      return '<div class="stock-row" data-secid="' + esc(quote.secid) + '">' +
-        '<div class="stock-id"><div class="stock-name">' + esc(quote.name) + '</div>' +
+
+      let head = '';
+      let spark = '<div class="spark-wrap">' + sparkSvg(state.sparks[quote.secid]) + '</div>';
+      if (manageMode) {
+        // 管理模式：行首为轮播多选框，隐藏迷你走势为名称和操作按钮让位
+        const on = isStripSelected(quote.secid);
+        head = '<button type="button" class="strip-check' + (on ? ' on' : '') +
+          '" data-secid="' + esc(quote.secid) + '" role="checkbox" aria-checked="' + on + '" title="' +
+          (on ? '正在悬浮条轮播，点击取消' : '未参与悬浮条轮播，点击勾选') + '">' + icon('check') + '</button>';
+        spark = '';
+      }
+
+      return '<div class="stock-row" data-secid="' + esc(quote.secid) + '">' + head +
+        '<div class="stock-id" title="' + esc(quote.name) + '"><div class="stock-name">' + esc(quote.name) + '</div>' +
         '<div class="stock-code">' + esc(codeText(quote)) + '</div></div>' +
-        '<div class="spark-wrap">' + sparkSvg(state.sparks[quote.secid]) + '</div>' +
+        spark +
         '<div class="stock-quote"><div class="stock-price">' + priceText(quote) + '</div>' +
         '<div class="stock-change ' + trendClass(quote.changePercent) + '">' + pctFor(quote) + '</div></div>' +
         actions + '</div>';
     }).join('');
+
+    let footLeft = '<span>' + (state.updatedAt ? '更新 ' + timeText(state.updatedAt) : '') + '</span>';
+    let footRight;
+    if (manageMode) {
+      footLeft = '<div class="strip-bulk">' +
+        '<span class="foot-label">悬浮条</span>' +
+        '<button type="button" class="foot-btn" id="stripAllBtn" title="全部加入悬浮条轮播">全选</button>' +
+        '<button type="button" class="foot-btn" id="stripNoneBtn" title="全部移出悬浮条轮播">全不选</button></div>';
+      footRight = '<span>拖动排序 · ↑↓ 移动 · × 删除</span>';
+    } else if (sort.label) {
+      footRight = '<span>共 ' + stocks.length + ' 只 · ' + sort.label + '</span>';
+    } else {
+      footRight = '<span>共 ' + stocks.length + ' 只' + (stocks.length > 6 ? ' · 滚动查看' : '') + '</span>';
+    }
 
     const empty = '<div class="watch-empty"><div class="plus">＋</div>' +
       '<div>还没有自选股</div><div class="small">点击右上角 ＋ 添加股票</div></div>';
@@ -481,6 +663,7 @@
       searchResultsHtml() + '</div>' +
       '</div>';
 
+    const anchor = captureListAnchor();
     app.innerHTML =
       '<div class="home' + (animateNext ? ' enter' : '') + '">' +
       '<section class="card page watch' + (manageMode ? ' manage' : '') + (searchOpen ? ' adding' : '') + '">' +
@@ -488,7 +671,13 @@
       '<div class="watch-head">' +
       '<div class="watch-title">自选股' +
       '<span class="session' + (state.marketOpen ? ' live' : '') + '">' + sessionLabel() + '</span>' +
+      (manageMode
+        ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' + all.length + '</span>'
+        : '') +
       '<div class="watch-tools">' +
+      '<button class="watch-tool' + (manageMode || sortMode === 'none' ? '' : ' active') + '" id="sortBtn"' +
+      (manageMode ? ' disabled title="管理模式按自选顺序显示"' : ' title="' + sort.title + '"') + '>' +
+      icon(sort.icon) + '</button>' +
       '<button class="watch-tool" id="addBtn" title="添加自选股">' + icon('plus') + '</button>' +
       '<button class="watch-tool' + (manageMode ? ' active' : '') + '" id="manageBtn" title="' +
       (manageMode ? '完成管理' : '管理自选股') + '">' + icon(manageMode ? 'check' : 'menu') + '</button>' +
@@ -497,15 +686,12 @@
       '<div class="indices" id="indexStrip">' + chips + '</div>' +
       '</div>' +
       '<div class="stock-rows">' + (stocks.length ? rows : empty) + '</div>' +
-      '<div class="watch-foot"><span>' + (state.updatedAt ? '更新 ' + timeText(state.updatedAt) : '') +
-      '</span><span>' + (manageMode
-        ? '拖动排序 · ↑↓ 移动 · × 删除'
-        : '共 ' + stocks.length + ' 只' + (stocks.length > 6 ? ' · 滚动查看' : '')) +
-      '</span></div>' +
+      '<div class="watch-foot">' + footLeft + footRight + '</div>' +
       '</div>' +
       addPanel +
       '</section>' +
       '</div>';
+    restoreListAnchor(anchor);
 
     animateNext = false;
     bindSearch();
@@ -822,17 +1008,99 @@
   /**
    * 规范化记录类型：未知类型按文本处理。
    * @param {object} item 剪贴板记录。
-   * @returns {string} text / link / file / image。
+   * @returns {string} text / link / table / file / image。
    */
   function clipKind(item) {
     return CLIP_KINDS[item.kind] ? item.kind : 'text';
   }
 
   /**
+   * 解析表格记录的文字：单元格以制表符分隔、行以换行分隔。
+   * 含换行 / 制表符 / 双引号的单元格由 Excel 用双引号包裹，内部的双引号写成两个。
+   * @param {string} text 表格记录的文字。
+   * @returns {string[][]} 二维数组：每个元素是一行的单元格列表。
+   */
+  function parseTableText(text) {
+    const source = String(text == null ? '' : text);
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+
+    for (let i = 0; i < source.length; i++) {
+      const ch = source[i];
+      if (quoted) {
+        if (ch !== '"') {
+          cell += ch;
+        } else if (source[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else if (ch === '"' && cell === '') {
+        quoted = true;
+      } else if (ch === '\t') {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && source[i + 1] === '\n') i++;
+        row.push(cell);
+        cell = '';
+        rows.push(row);
+        row = [];
+      } else {
+        cell += ch;
+      }
+    }
+
+    // 末尾没有换行符时，补收最后一个单元格与最后一行
+    if (cell !== '' || row.length) {
+      row.push(cell);
+      rows.push(row);
+    }
+
+    return rows;
+  }
+
+  /**
+   * 计算表格的列数：取各行单元格数的最大值。
+   * @param {string[][]} rows 二维数组：每个元素是一行的单元格列表。
+   * @returns {number} 列数；空表格为 0。
+   */
+  function tableColumnCount(rows) {
+    return rows.reduce((widest, cells) => Math.max(widest, cells.length), 0);
+  }
+
+  /**
+   * 生成表格记录的紧凑预览：最多显示前几行、前几列，多出的列以省略号结尾。
+   * @param {string[][]} rows 二维数组：每个元素是一行的单元格列表。
+   * @returns {string} HTML 片段。
+   */
+  function clipTableHtml(rows) {
+    const shown = (rows || []).slice(0, CLIP_TABLE_ROWS);
+    const cols = Math.max(1, Math.min(CLIP_TABLE_COLS, tableColumnCount(shown)));
+    const body = shown.map(cells => {
+      const parts = [];
+      for (let i = 0; i < cols; i++) {
+        parts.push('<td>' + esc(i < cells.length ? cells[i] : '') + '</td>');
+      }
+      if (cells.length > cols) {
+        parts.push('<td class="more">…</td>');
+      }
+      return '<tr>' + parts.join('') + '</tr>';
+    }).join('');
+
+    return body ? '<table class="clip-table">' + body + '</table>'
+      : '<div class="clip-text">（空内容）</div>';
+  }
+
+  /**
    * 计算一条记录在列表中显示的内容文字、悬停提示和元信息。
    * @param {object} item 剪贴板记录。
    * @param {string} kind 规范化后的类型。
-   * @returns {{ text: string, title: string, meta: string }} 显示信息。
+   * @returns {{ text: string, title: string, meta: string, rows: string[][]|null }} 显示信息；
+   *          rows 为表格记录解析出的单元格（仅 table，其余为 null）。
    */
   function clipInfo(item, kind) {
     const time = clipTime(item.copiedAt);
@@ -840,6 +1108,7 @@
     let text = '';
     let title = '';
     let extra = '';
+    let rows = null;
 
     if (kind === 'file') {
       const files = Array.isArray(item.files) ? item.files.filter(Boolean) : [];
@@ -855,13 +1124,21 @@
       extra = fmtSize(item.size);
     } else {
       text = String(item.text == null ? '' : item.text);
-      title = text.slice(0, 300);
-      extra = kind === 'link' ? hostName(text) : text.length + ' 字';
+      if (kind === 'table') {
+        rows = parseTableText(text);
+        extra = rows.length + ' 行 × ' + tableColumnCount(rows) + ' 列';
+        title = rows.slice(0, 20).map(cells => cells.join(' | ')).join('\n') +
+          (rows.length > 20 ? '\n…' : '');
+      } else {
+        title = text.slice(0, 300);
+        extra = kind === 'link' ? hostName(text) : text.length + ' 字';
+      }
     }
 
     return {
       text: text || '（空内容）',
       title,
+      rows,
       meta: [CLIP_KINDS[kind], extra, time, count].filter(Boolean).join(' · ')
     };
   }
@@ -881,7 +1158,8 @@
       '<div class="clip-thumb k-' + kind + '">' + icon(kind) +
       (item.thumbUrl ? '<img loading="lazy" alt="" src="' + esc(item.thumbUrl) + '">' : '') +
       '</div>' +
-      '<div class="clip-main"><div class="clip-text">' + esc(info.text) + '</div>' +
+      '<div class="clip-main">' +
+      (kind === 'table' ? clipTableHtml(info.rows) : '<div class="clip-text">' + esc(info.text) + '</div>') +
       '<div class="clip-meta">' + esc(info.meta) + '</div></div>' +
       '<div class="clip-state"><span class="clip-ok">' + icon('check') + '已复制</span>' +
       '<button class="clip-del" data-del="' + esc(item.id) + '" title="删除这条记录">×</button></div>' +
@@ -1751,7 +2029,10 @@
       const point = data[index];
       const y = val => padTop + (height - padTop - padBottom) * (1 - (val - min) / (max - min));
       valueY = y(Number(point.price));
-      tip = '<b>' + esc(point.time || '') + '</b><br>价格 ' + fmt(point.price);
+      // 涨幅相对分时基准线（昨收；没有昨收时取首点），红涨绿跌
+      const pct = base > 0 ? (Number(point.price) - base) / base * 100 : NaN;
+      tip = '<b>' + esc(point.time || '') + '</b><br>价格 ' + fmt(point.price) +
+        '　涨幅 <span class="' + trendClass(pct) + '">' + pctText(pct) + '</span>';
     }
 
     const left = (rect.left - chartRect.left) + centerX / width * rect.width;
@@ -2065,6 +2346,30 @@
         return;
       }
 
+      if (event.target.closest('#sortBtn')) {
+        cycleSort();
+        event.stopPropagation();
+        return;
+      }
+
+      if (event.target.closest('.strip-check[data-secid]')) {
+        toggleStrip(event.target.closest('.strip-check[data-secid]'));
+        event.stopPropagation();
+        return;
+      }
+
+      if (event.target.closest('#stripAllBtn')) {
+        setStripAll(true);
+        event.stopPropagation();
+        return;
+      }
+
+      if (event.target.closest('#stripNoneBtn')) {
+        setStripAll(false);
+        event.stopPropagation();
+        return;
+      }
+
       if (event.target.closest('#webBtn')) {
         bridge.post({ type: 'openWeb' });
         event.stopPropagation();
@@ -2172,69 +2477,311 @@
     }
   });
 
+  // ---------------------------------------------------------------- watchlist drag sort
+
+  const DRAG_SLOP = 5;
+  // 长按多久后抬起（ms）
+  const DRAG_HOLD = 250;
+  // 触发自动滚动的边缘区域高度（px）
+  const DRAG_EDGE = 56;
+  // 自动滚动的最大速度（px/s）
+  const DRAG_MAX_SPEED = 640;
+  // 让位 / 落位动画的弹簧参数：角频率（rad/s）与阻尼比，略带一点回弹
+  const SPRING_OMEGA = 34;
+  const SPRING_ZETA = 0.78;
+
+  /**
+   * 让位动画使用的弹簧推进一帧（半隐式欧拉）。
+   * @param {object} part 形如 { value, velocity, target } 的弹簧状态，原地修改。
+   * @param {number} dt 帧间隔（秒）。
+   * @returns {boolean} 已静止在目标位置时返回 true。
+   */
+  function stepSpring(part, dt) {
+    part.velocity += (-2 * SPRING_ZETA * SPRING_OMEGA * part.velocity -
+      SPRING_OMEGA * SPRING_OMEGA * (part.value - part.target)) * dt;
+    part.value += part.velocity * dt;
+    if (Math.abs(part.value - part.target) < 0.3 && Math.abs(part.velocity) < 20) {
+      part.value = part.target;
+      part.velocity = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 进入拖动：被按住的行脱离文档流并抬起，原位留下等高的占位元素，
+   * 其余行准备做让位动画，同时显示落点槽位提示。
+   */
+  function beginRowDrag() {
+    const drag = rowDrag;
+    if (!drag || drag.phase !== 'pending') return;
+    clearTimeout(drag.holdTimer);
+
+    const list = drag.row.parentElement;
+    const rows = Array.from(list.querySelectorAll('.stock-row[data-secid]'));
+    const rect = drag.row.getBoundingClientRect();
+    const startIndex = rows.indexOf(drag.row);
+    const following = rows[startIndex + 1];
+    const pitch = following ? following.getBoundingClientRect().top - rect.top : rect.height + 4;
+
+    const holder = document.createElement('div');
+    holder.className = 'stock-drop';
+    list.insertBefore(holder, drag.row);
+
+    const hint = document.createElement('div');
+    hint.className = 'stock-drop-hint';
+    hint.style.left = rect.left + 'px';
+    hint.style.top = rect.top + 'px';
+    hint.style.width = rect.width + 'px';
+    hint.style.height = rect.height + 'px';
+    list.appendChild(hint);
+    void hint.offsetWidth;
+    hint.classList.add('show');
+
+    drag.phase = 'drag';
+    drag.list = list;
+    drag.holder = holder;
+    drag.hint = hint;
+    drag.startIndex = startIndex;
+    drag.slot = startIndex;
+    drag.pitch = pitch;
+    drag.rowHeight = rect.height;
+    drag.padTop = parseFloat(getComputedStyle(list).paddingTop) || 0;
+    drag.grabY = drag.pointerY - rect.top;
+    drag.floatY = rect.top;
+    // items：除被拖行外的各行及其让位偏移；gap：落点槽位；float：松手后的落位
+    drag.items = rows.filter(item => item !== drag.row).map(el => ({ el, value: 0, velocity: 0, target: 0, drawn: 0 }));
+    drag.gap = { value: rect.top, velocity: 0, target: rect.top };
+    drag.float = { value: rect.top, velocity: 0, target: rect.top };
+
+    drag.row.classList.add('dragging');
+    drag.row.style.left = rect.left + 'px';
+    drag.row.style.top = rect.top + 'px';
+    drag.row.style.width = rect.width + 'px';
+    list.classList.add('reordering');
+    drag.frame = requestAnimationFrame(rowDragFrame);
+  }
+
+  /**
+   * 拖动的逐帧更新：边缘自动滚动 → 计算落点槽位 → 弹簧推进让位行、槽位提示与落位中的浮动行。
+   * @param {number} now requestAnimationFrame 提供的时间戳。
+   */
+  function rowDragFrame(now) {
+    const drag = rowDrag;
+    if (!drag) return;
+    drag.frame = 0;
+
+    // 列表在拖动期间被整体重绘（如清除全部股票）：放弃本次拖动
+    if (!drag.row.isConnected) {
+      rowDrag = null;
+      stateDirty = false;
+      return;
+    }
+
+    const dt = drag.lastTime ? Math.min(0.034, Math.max(0.001, (now - drag.lastTime) / 1000)) : 1 / 60;
+    drag.lastTime = now;
+    const list = drag.list;
+    const rect = list.getBoundingClientRect();
+    let settled = true;
+
+    if (drag.phase === 'drag') {
+      const y = drag.pointerY;
+
+      // 边缘自动滚动：指针越靠近列表上下边缘越快，拖出列表范围时按最大速度
+      const edge = Math.min(DRAG_EDGE, rect.height / 3);
+      let speed = 0;
+      if (edge > 0) {
+        if (y < rect.top + edge) speed = -Math.min(1, (rect.top + edge - y) / edge);
+        else if (y > rect.bottom - edge) speed = Math.min(1, (y - (rect.bottom - edge)) / edge);
+      }
+      if (speed) list.scrollTop += speed * DRAG_MAX_SPEED * dt;
+
+      // 第 0 行的上沿（视口坐标）：随滚动变化
+      const base = rect.top + drag.padTop - list.scrollTop;
+      // 落点槽位 = 中点位于指针之上的行数；指针在列表外时按边缘处计算
+      const probe = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1);
+      let slot = 0;
+      drag.items.forEach((item, index) => {
+        const middle = base + (index + (index < drag.slot ? 0 : 1)) * drag.pitch + drag.rowHeight / 2;
+        if (probe > middle) slot++;
+      });
+      drag.slot = slot;
+
+      drag.items.forEach((item, index) => {
+        item.target = ((index >= slot ? 1 : 0) - (index >= drag.startIndex ? 1 : 0)) * drag.pitch;
+      });
+      drag.gap.target = base + slot * drag.pitch;
+      drag.floatY = y - drag.grabY;
+    } else {
+      // 落位：浮动行弹向占位元素的位置
+      if (!stepSpring(drag.float, dt)) settled = false;
+      drag.floatY = drag.float.value;
+    }
+
+    drag.items.forEach(item => {
+      if (!stepSpring(item, dt)) settled = false;
+      const rounded = Math.round(item.value * 100) / 100;
+      if (rounded !== item.drawn) {
+        item.drawn = rounded;
+        item.el.style.transform = rounded ? 'translateY(' + rounded + 'px)' : '';
+      }
+    });
+    stepSpring(drag.gap, dt);
+    drag.hint.style.top = drag.gap.value.toFixed(1) + 'px';
+    drag.row.style.top = drag.floatY.toFixed(1) + 'px';
+
+    if (drag.phase === 'drop' && (settled || now - drag.dropTime > 500)) {
+      finishRowDrag();
+      return;
+    }
+    drag.frame = requestAnimationFrame(rowDragFrame);
+  }
+
+  /**
+   * 松手或取消：占位元素移到目标槽位，让位中的行与浮动行一起弹回；动画结束后提交新顺序。
+   * @param {boolean} cancelled 是否取消拖动（放回原位，不提交顺序）。
+   */
+  function endRowDrag(cancelled) {
+    const drag = rowDrag;
+    if (!drag || drag.phase !== 'drag') return;
+
+    const slot = cancelled ? drag.startIndex : drag.slot;
+    const others = drag.items.map(item => item.el);
+    drag.slot = slot;
+    drag.cancelled = cancelled;
+    if (slot === 0) drag.list.insertBefore(drag.holder, others[0] || null);
+    else others[slot - 1].after(drag.holder);
+
+    // 占位元素换位后各行的自然位置随之改变，换算偏移量可保持画面不动并继续弹回 0
+    drag.items.forEach((item, index) => {
+      item.value -= ((index >= slot ? 1 : 0) - (index >= drag.startIndex ? 1 : 0)) * drag.pitch;
+      item.target = 0;
+    });
+
+    drag.phase = 'drop';
+    drag.dropTime = performance.now();
+    drag.float.value = drag.floatY;
+    drag.float.velocity = 0;
+    drag.float.target = drag.holder.getBoundingClientRect().top;
+    drag.row.classList.add('landing');
+    drag.hint.classList.remove('show');
+
+    // 松开后浏览器会紧接着补发一次 click，需拦截以免打开详情
+    suppressRowClick = true;
+    setTimeout(() => { suppressRowClick = false; }, 350);
+    if (!drag.frame) drag.frame = requestAnimationFrame(rowDragFrame);
+  }
+
+  /**
+   * 拖动结束：被拖行放回占位元素的位置、清除拖动样式，提交新顺序并补上拖动期间积压的重绘。
+   */
+  function finishRowDrag() {
+    const drag = rowDrag;
+    rowDrag = null;
+    cancelAnimationFrame(drag.frame);
+
+    drag.items.forEach(item => {
+      item.el.style.transform = '';
+    });
+    drag.hint.remove();
+    drag.list.classList.remove('reordering');
+    drag.row.classList.remove('dragging', 'landing');
+    drag.row.style.cssText = '';
+    drag.holder.replaceWith(drag.row);
+
+    if (!drag.cancelled && drag.slot !== drag.startIndex) {
+      // 松手后位于被拖行之后的那一行；不存在则表示移到末尾
+      const next = drag.items[drag.slot];
+      bridge.post({ type: 'reorderStock', secid: drag.secid, beforeSecid: next ? next.el.dataset.secid : '' });
+    }
+
+    if (stateDirty) {
+      stateDirty = false;
+      renderHome();
+    }
+  }
+
+  /**
+   * 取消拖动：尚未抬起时直接丢弃，拖动中则放回原位。
+   * @param {Event} [event] 触发取消的指针事件；指针不匹配时忽略。
+   */
+  function cancelRowDrag(event) {
+    const drag = rowDrag;
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    if (drag.phase === 'pending') {
+      clearTimeout(drag.holdTimer);
+      rowDrag = null;
+    } else if (drag.phase === 'drag') {
+      endRowDrag(true);
+    }
+  }
+
   document.addEventListener('pointerdown', event => {
-    if (view !== 'home' || webMode || event.button !== 0 || rowDrag) return;
+    if (view !== 'home' || webMode || tab !== 'stock' || event.button !== 0 || rowDrag) return;
+    // 涨幅排序视图下行的位置由涨跌幅决定，不启动拖动
+    if (!manageMode && sortMode !== 'none') return;
     const row = event.target.closest('.stock-row[data-secid]');
     if (!row || event.target.closest('button')) return;
 
     rowDrag = {
+      phase: 'pending',
       row,
       secid: row.dataset.secid,
+      pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      moved: false
+      pointerY: event.clientY
     };
+    try {
+      // 捕获指针：拖出面板窗口后仍能持续收到移动与松开事件
+      row.setPointerCapture(event.pointerId);
+    } catch {
+      // 指针已释放时忽略
+    }
+    rowDrag.holdTimer = setTimeout(() => {
+      if (rowDrag && rowDrag.phase === 'pending') beginRowDrag();
+    }, DRAG_HOLD);
   });
 
   document.addEventListener('pointermove', event => {
-    if (!rowDrag) return;
-    const dx = event.clientX - rowDrag.startX;
-    const dy = event.clientY - rowDrag.startY;
-    if (!rowDrag.moved && Math.sqrt(dx * dx + dy * dy) < 5) return;
-
-    if (!rowDrag.moved) {
-      rowDrag.moved = true;
-      rowDrag.row.classList.add('dragging');
-    }
-
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const row = target && target.closest ? target.closest('.stock-row[data-secid]') : null;
-    if (row && row !== rowDrag.row) {
-      const rect = row.getBoundingClientRect();
-      const after = event.clientY > rect.top + rect.height / 2;
-      row.parentNode.insertBefore(rowDrag.row, after ? row.nextSibling : row);
-    }
-
-    event.preventDefault();
-  });
-
-  document.addEventListener('pointerup', () => {
-    if (!rowDrag) return;
-
     const drag = rowDrag;
-    rowDrag = null;
-    drag.row.classList.remove('dragging');
-    if (!drag.moved) return;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag.pointerY = event.clientY;
 
-    const next = drag.row.nextElementSibling;
-    const beforeSecid = next && next.classList.contains('stock-row') ? next.dataset.secid : '';
-    if (beforeSecid !== drag.secid) {
-      bridge.post({ type: 'reorderStock', secid: drag.secid, beforeSecid });
+    if (drag.phase === 'pending') {
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (Math.sqrt(dx * dx + dy * dy) < DRAG_SLOP) return;
+      beginRowDrag();
     }
-
-    suppressRowClick = true;
-    setTimeout(() => { suppressRowClick = false; }, 350);
+    if (drag.phase === 'drag' && !drag.frame) {
+      drag.frame = requestAnimationFrame(rowDragFrame);
+    }
   });
 
-  document.addEventListener('pointercancel', () => {
-    if (!rowDrag) return;
-    rowDrag.row.classList.remove('dragging');
-    rowDrag = null;
+  document.addEventListener('pointerup', event => {
+    const drag = rowDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (drag.phase === 'pending') {
+      // 普通点击
+      clearTimeout(drag.holdTimer);
+      rowDrag = null;
+      return;
+    }
+    if (drag.phase === 'drag') endRowDrag(false);
   });
 
-  // Esc 逐层退出：二级视图 → 添加面板 → 清空确认 → 剪贴板搜索 → 关闭面板
+  document.addEventListener('pointercancel', cancelRowDrag);
+  document.addEventListener('lostpointercapture', cancelRowDrag);
+  window.addEventListener('blur', () => cancelRowDrag());
+
+  // Esc 逐层退出：取消拖动 → 二级视图 → 添加面板 → 清空确认 → 剪贴板搜索 → 关闭面板
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    if (rowDrag && rowDrag.phase === 'drag') {
+      endRowDrag(true);
+      return;
+    }
     if (view !== 'home') goBack();
     else if (searchOpen) closeAddPanel();
     else if (confirmClear) cancelClearConfirm();
@@ -2357,8 +2904,15 @@
 
       if (view === 'home') {
         // 天气页仅在天气数据更新时重绘；剪贴板页不随行情推送重绘
-        if (tab === 'stock') renderHome();
-        else if (tab === 'weather' && (state.weather ? state.weather.updatedAt : null) !== previousWeatherAt) {
+        if (tab === 'stock') {
+          // 拖动排序进行中：等动画结束再重绘，避免打断拖动
+          if (rowDrag && rowDrag.phase !== 'pending') {
+            stateDirty = true;
+            return;
+          }
+          if (rowDrag) cancelRowDrag();
+          renderHome();
+        } else if (tab === 'weather' && (state.weather ? state.weather.updatedAt : null) !== previousWeatherAt) {
           renderHome();
         }
       } else if (view === 'watchlist') renderWatchlist();
@@ -2563,7 +3117,14 @@
       makeQuote('0.300750', '300750', 0, '宁德时代', 210.35, -0.86),
       makeQuote('1.601318', '601318', 1, '中国平安', 52.18, 0.42),
       makeQuote('0.002594', '002594', 0, '比亚迪', 245.80, 1.05),
-      makeQuote('1.600036', '600036', 1, '招商银行', 39.52, -0.32)
+      makeQuote('1.600036', '600036', 1, '招商银行', 39.52, -0.32),
+      makeQuote('0.002475', '002475', 0, '立讯精密', 38.66, 2.31),
+      makeQuote('1.603259', '603259', 1, '药明康德', 62.40, -1.12),
+      makeQuote('0.300059', '300059', 0, '东方财富', 26.18, 3.42),
+      makeQuote('1.510300', '510300', 1, '沪深300ETF', 4.12, 0.35),
+      makeQuote('1.601012', '601012', 1, '隆基绿能', 18.52, -2.05),
+      makeQuote('hk.00700', '00700', 2, '腾讯控股', 412.00, 1.18),
+      makeQuote('us.NVDA', 'NVDA', 3, '英伟达', 182.30, 2.76)
     ];
 
     state = {
@@ -2603,14 +3164,28 @@
         '0.300750': makeSpark(210.35, -0.86),
         '1.601318': makeSpark(52.18, 0.42),
         '0.002594': makeSpark(245.80, 1.05),
-        '1.600036': makeSpark(39.52, -0.32)
+        '1.600036': makeSpark(39.52, -0.32),
+        '0.002475': makeSpark(38.66, 2.31),
+        '1.603259': makeSpark(62.40, -1.12),
+        '0.300059': makeSpark(26.18, 3.42),
+        '1.510300': makeSpark(4.12, 0.35),
+        '1.601012': makeSpark(18.52, -2.05),
+        'hk.00700': makeSpark(412, 1.18),
+        'us.NVDA': makeSpark(182.30, 2.76)
       },
       watchlist: [
         { code: '600519', market: 1, name: '贵州茅台' },
         { code: '300750', market: 0, name: '宁德时代' },
         { code: '601318', market: 1, name: '中国平安' },
-        { code: '002594', market: 0, name: '比亚迪' },
-        { code: '600036', market: 1, name: '招商银行' }
+        { code: '002594', market: 0, name: '比亚迪', showInStrip: false },
+        { code: '600036', market: 1, name: '招商银行' },
+        { code: '002475', market: 0, name: '立讯精密' },
+        { code: '603259', market: 1, name: '药明康德', showInStrip: false },
+        { code: '300059', market: 0, name: '东方财富' },
+        { code: '510300', market: 1, name: '沪深300ETF' },
+        { code: '601012', market: 1, name: '隆基绿能' },
+        { code: '00700', market: 2, name: '腾讯控股' },
+        { code: 'NVDA', market: 3, name: '英伟达' }
       ],
       marketOpen: true,
       updatedAt: new Date().toISOString()
@@ -2629,6 +3204,11 @@
         id: 'demo-link', kind: 'link', size: 47, copyCount: 2,
         text: 'https://github.com/AlexRanderLance/TaskbarWidgetWin',
         copiedAt: new Date(now - 1800000).toISOString()
+      },
+      {
+        id: 'demo-table', kind: 'table', size: 118, copyCount: 1,
+        text: '日期\t开盘\t收盘\t涨跌幅\r\n12-02\t18.52\t18.61\t+0.49%\r\n12-03\t18.60\t18.35\t-1.40%\r\n12-04\t18.40\t18.72\t+1.74%',
+        copiedAt: new Date(now - 3600000).toISOString()
       },
       {
         id: 'demo-image', kind: 'image', size: 486220, copyCount: 1,
@@ -2665,8 +3245,9 @@
     }
   }
 
-  // 启动：恢复上次停留的页签（首次为股票页）
+  // 启动：恢复上次停留的页签（首次为股票页）和涨幅排序方式（默认自选顺序）
   tab = loadTab();
+  sortMode = loadSort();
 
   if (host) {
     bridge.post({ type: 'ready' });

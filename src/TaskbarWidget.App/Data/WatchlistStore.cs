@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -122,6 +122,49 @@ namespace TaskbarWidget.App.Data
             }
 
             item.Name = name;
+            Save();
+        }
+
+        /// <summary>
+        /// 设置一个个股是否参与悬浮条轮播，状态有变化时保存。
+        /// </summary>
+        /// <param name="secid">个股标识。</param>
+        /// <param name="selected">true 表示参与轮播。</param>
+        /// <returns>找到该个股时返回 true。</returns>
+        public bool SetStripSelected(string secid, bool selected)
+        {
+            var item = _items.FirstOrDefault(i => i.Secid == secid);
+            if (item == null)
+            {
+                return false;
+            }
+
+            if (item.ShowInStrip == selected)
+            {
+                return true;
+            }
+
+            item.ShowInStrip = selected;
+            Save();
+            return true;
+        }
+
+        /// <summary>
+        /// 全部加入或全部移出悬浮条轮播；状态没有变化时不重复保存。
+        /// </summary>
+        /// <param name="selected">true 表示全部参与轮播。</param>
+        public void SetAllStripSelected(bool selected)
+        {
+            if (_items.All(i => i.ShowInStrip == selected))
+            {
+                return;
+            }
+
+            foreach (var item in _items)
+            {
+                item.ShowInStrip = selected;
+            }
+
             Save();
         }
 

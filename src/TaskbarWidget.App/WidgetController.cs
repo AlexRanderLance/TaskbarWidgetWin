@@ -238,6 +238,34 @@ namespace TaskbarWidget.App
                 case "clipboardPause":
                     SetClipboardPaused(root.Value<bool?>("paused") == true);
                     break;
+                case "setStrip":
+                    SetStripSelected(Text(root, "secid"), root.Value<bool?>("selected") == true);
+                    break;
+                case "setStripAll":
+                    _watchlist.SetAllStripSelected(root.Value<bool?>("selected") == true);
+                    WriteStrip();
+                    PushState();
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// 设置一个个股是否参与悬浮条轮播：保存后刷新悬浮条数据并同步面板。
+        /// </summary>
+        /// <param name="secid">个股标识。</param>
+        /// <param name="selected">true 表示参与轮播。</param>
+        private void SetStripSelected(string secid, bool selected)
+        {
+            if (string.IsNullOrEmpty(secid))
+            {
+                return;
+            }
+
+            // 悬浮条窗口每 2 秒自行拉取快照，这里只需保存并同步面板
+            if (_watchlist.SetStripSelected(secid, selected))
+            {
+                WriteStrip();
+                PushState();
             }
         }
 
@@ -531,7 +559,8 @@ namespace TaskbarWidget.App
             }
 
             var quotes = OrderQuotes(_quotes);
-            foreach (var quote in quotes.Where(q => !q.IsIndex))
+            // 只轮播自选股中勾选了「悬浮条轮播」的个股
+            foreach (var quote in quotes.Where(q => !q.IsIndex && IsInStripRotation(q.Secid)))
             {
                 var item = ToStripQuote(quote);
                 if (_sparks.TryGetValue(quote.Secid, out var spark))
@@ -543,7 +572,26 @@ namespace TaskbarWidget.App
                 snapshot.Items.Add(item);
             }
 
+            // 自选非空但全部取消了轮播：显示占位文字
+            if (snapshot.Items.Count == 0 &&
+                _watchlist.Items.Count > 0 &&
+                _watchlist.Items.All(i => !i.ShowInStrip))
+            {
+                snapshot.Placeholder = "未选择轮播";
+            }
+
             return snapshot;
+        }
+
+        /// <summary>
+        /// 个股是否在悬浮条轮播中；不在自选里的行情默认参与。
+        /// </summary>
+        /// <param name="secid">个股标识。</param>
+        /// <returns>参与轮播时返回 true。</returns>
+        private bool IsInStripRotation(string secid)
+        {
+            var item = _watchlist.Items.FirstOrDefault(i => i.Secid == secid);
+            return item == null || item.ShowInStrip;
         }
 
         private static StripQuote ToStripQuote(Quote quote)
@@ -1104,7 +1152,7 @@ namespace TaskbarWidget.App
                     }
                 }
 
-                foreach (var quote in quotes.Where(q => !q.IsIndex).Take(4))
+                foreach (var quote in quotes.Where(q => !q.IsIndex && IsInStripRotation(q.Secid)).Take(4))
                 {
                     AppendQuote(builder, quote);
                 }

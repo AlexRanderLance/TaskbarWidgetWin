@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -47,6 +47,8 @@ namespace TaskbarWidget.App
         private List<StripQuote> _items = new List<StripQuote>();
         private int _index;
         private string _renderedName;
+        // 没有可轮播的个股时显示的占位文字（为空则显示「暂无自选股」）
+        private string _placeholder = string.Empty;
         private bool _rotating;
         private bool _pressed;
         private bool _dragged;
@@ -205,6 +207,7 @@ namespace TaskbarWidget.App
             {
                 var snapshot = _controller.GetStripSnapshot();
                 _items = snapshot.Items ?? new List<StripQuote>();
+                _placeholder = snapshot.Placeholder ?? string.Empty;
                 if (_items.Count > 0)
                 {
                     _index %= _items.Count;
@@ -226,7 +229,7 @@ namespace TaskbarWidget.App
             if (_items.Count == 0)
             {
                 _renderedName = null;
-                _nameText.Text = "暂无自选股";
+                _nameText.Text = string.IsNullOrEmpty(_placeholder) ? "暂无自选股" : _placeholder;
                 _nameText.Foreground = FlatBrush;
                 _nameText.Width = NameWidth;
                 _nameText.TextAlignment = TextAlignment.Center;
