@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -100,6 +100,13 @@ namespace TaskbarWidget.App
                 core.SetVirtualHostNameToFolderMapping(
                     "widget.local",
                     EmbeddedAssets.UiDirectory,
+                    CoreWebView2HostResourceAccessKind.Allow);
+
+                // 剪贴板图片缩略图：前端通过 https://img.taskbarwidget.local/{file} 访问
+                Directory.CreateDirectory(AppPaths.ClipboardImageDir);
+                core.SetVirtualHostNameToFolderMapping(
+                    "img.taskbarwidget.local",
+                    AppPaths.ClipboardImageDir,
                     CoreWebView2HostResourceAccessKind.Allow);
 
                 _webView.Source = new Uri("https://widget.local/index.html");

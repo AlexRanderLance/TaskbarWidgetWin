@@ -1,3 +1,16 @@
+﻿//------------------------------------------------------------------------------
+// 文件名   : app.js
+// 所属项目 : TaskbarWidget（面板前端 src/Ui）
+// 功能说明 : 面板单页应用脚本。负责「股票 / 天气 / 剪贴板」三个页签与个股详情的渲染和
+//             交互（点击复制、删除、搜索过滤、内联二次确认、自选股拖拽排序），并通过
+//             WebView2 消息桥与主机 WidgetController 通信。
+//             运行模式：
+//               host —— WebView2 面板：window.chrome.webview 收发消息，功能完整
+//               web  —— 浏览器独立视图：仅股票，通过 /api/* 轮询
+//               demo —— 直接打开 index.html：内置演示数据，仅用于预览
+// 备注     : K 线 / 分时 / 十字线 / 缩放平移相关代码保持原样，不在本次改造范围内。
+//------------------------------------------------------------------------------
+
 (() => {
   'use strict';
 
@@ -42,6 +55,17 @@
     { n: 120, label: 'MA120', color: '#64748b' }
   ];
 
+  // 页签定义与本地存储键（用于记住上次停留的页签）
+  const TABS = [
+    { key: 'stock', label: '股票', icon: 'stock' },
+    { key: 'weather', label: '天气', icon: 'weather' },
+    { key: 'clipboard', label: '剪贴板', icon: 'clipboard' }
+  ];
+  const TAB_KEY = 'tw.tab';
+
+  // 剪贴板记录类型 → 中文名
+  const CLIP_KINDS = { text: '文本', link: '链接', file: '文件', image: '图片' };
+
   let state = {
     weather: null,
     quotes: [],
@@ -56,7 +80,19 @@
   let detailPeriod = 'day';
   let lastDetail = null;
   let lastKline = null;
-  let indexPage = 0;
+  let tab = 'stock';
+  let animateNext = false;
+  let clipItems = [];
+  let clipLoaded = false;
+  let clipPaused = false;
+  let clipMax = 100;
+  let clipQuery = '';
+  let confirmClear = false;
+  let confirmTimer = null;
+  let pendingId = '';
+  let pendingTimer = null;
+  let flashId = '';
+  let flashTimer = null;
   let chartKind = 'kline';
   let chartPoints = [];
   let chartPrevClose = 0;
@@ -170,6 +206,41 @@
   }
 
   // ---------------------------------------------------------------- icons
+
+  // 线性图标路径（24 × 24 视图框，描边跟随 currentColor）
+  const ICONS = {
+    stock: '<polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/>',
+    weather: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    clipboard: '<path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1z"/><path d="M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><path d="M9 12h6M9 16h4"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+    check: '<polyline points="5 12 10 17 19 7"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+    pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
+    play: '<path d="M8 5l11 7-11 7z" fill="currentColor" stroke="none"/>',
+    trash: '<path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/><path d="M10 11v6M14 11v6"/>',
+    text: '<path d="M5 6h14"/><path d="M5 12h14"/><path d="M5 18h9"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+    image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-9 8"/>',
+    drop: '<path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/>',
+    wind: '<path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7a2.5 2.5 0 1 1-2.5 2.5"/>',
+    umbrella: '<path d="M12 3a9 9 0 0 1 9 9H3a9 9 0 0 1 9-9z"/><path d="M12 12v6a2 2 0 0 0 4 0"/>',
+    sunrise: '<path d="M12 9a5 5 0 0 0-5 5h10a5 5 0 0 0-5-5z"/><path d="M12 3v2M5.6 6.6l1.4 1.4M18.4 6.6L17 8M3 17h18M3 21h18"/>'
+  };
+
+  /**
+   * 生成内联 SVG 图标。
+   * @param {string} name ICONS 中的图标名。
+   * @returns {string} SVG 标签字符串；图标名不存在时返回空串。
+   */
+  function icon(name) {
+    const body = ICONS[name];
+    if (!body) return '';
+    return '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
+  }
 
   function weatherKind(code) {
     const value = Number(code);
@@ -326,19 +397,12 @@
       '</div>';
   }
 
+  /**
+   * 全部 8 个指数的卡片（面板 4 × 2 网格 / 浏览器视图单行）。
+   * @returns {string} HTML 片段。
+   */
   function indexChipsHtml() {
-    const all = getIndices();
-    if (webMode) return all.map(indexChip).join();
-
-    const pages = Math.max(1, Math.ceil(all.length / 4));
-    if (indexPage >= pages) indexPage = 0;
-    const visible = all.length <= 4 ? all : all.slice(indexPage * 4, indexPage * 4 + 4);
-    return visible.map(indexChip).join('');
-  }
-
-  function renderIndexStrip() {
-    const strip = document.getElementById('indexStrip');
-    if (strip) strip.innerHTML = indexChipsHtml();
+    return getIndices().map(indexChip).join('');
   }
 
   function renderWebHome() {
@@ -366,13 +430,25 @@
       '</div></div>';
   }
 
+  /**
+   * 渲染根视图：按当前页签分发到股票 / 天气 / 剪贴板页面，并同步页签栏状态。
+   */
   function renderHome() {
     if (webMode) {
       renderWebHome();
       return;
     }
 
-    const weather = state.weather;
+    if (tab === 'weather') renderWeatherTab();
+    else if (tab === 'clipboard') renderClipboardTab();
+    else renderStockTab();
+    syncTabbar();
+  }
+
+  /**
+   * 渲染「股票」页：标题与工具按钮、8 个指数、自选股列表，以及可展开的添加面板。
+   */
+  function renderStockTab() {
     const stocks = getStocks();
     const chips = indexChipsHtml();
 
@@ -406,17 +482,17 @@
       '</div>';
 
     app.innerHTML =
-      '<div class="home">' +
-      weatherCard(weather) +
-      '<section class="card watch' + (manageMode ? ' manage' : '') + (searchOpen ? ' adding' : '') + '">' +
+      '<div class="home' + (animateNext ? ' enter' : '') + '">' +
+      '<section class="card page watch' + (manageMode ? ' manage' : '') + (searchOpen ? ' adding' : '') + '">' +
       '<div class="watch-inner">' +
       '<div class="watch-head">' +
-      '<div class="watch-title">自选股<span>' + sessionLabel() + '</span>' +
+      '<div class="watch-title">自选股' +
+      '<span class="session' + (state.marketOpen ? ' live' : '') + '">' + sessionLabel() + '</span>' +
       '<div class="watch-tools">' +
-      '<button class="watch-tool" id="addBtn" title="添加自选股">＋</button>' +
-      '<button class="watch-tool' + (manageMode ? ' active' : '') + '" id="manageBtn" title="管理自选股">' +
-      (manageMode ? '✓' : '≡') + '</button>' +
-      '<button class="watch-tool" id="webBtn" title="在浏览器中打开">⤢</button>' +
+      '<button class="watch-tool" id="addBtn" title="添加自选股">' + icon('plus') + '</button>' +
+      '<button class="watch-tool' + (manageMode ? ' active' : '') + '" id="manageBtn" title="' +
+      (manageMode ? '完成管理' : '管理自选股') + '">' + icon(manageMode ? 'check' : 'menu') + '</button>' +
+      '<button class="watch-tool" id="webBtn" title="在浏览器中打开">' + icon('external') + '</button>' +
       '</div></div>' +
       '<div class="indices" id="indexStrip">' + chips + '</div>' +
       '</div>' +
@@ -424,51 +500,655 @@
       '<div class="watch-foot"><span>' + (state.updatedAt ? '更新 ' + timeText(state.updatedAt) : '') +
       '</span><span>' + (manageMode
         ? '拖动排序 · ↑↓ 移动 · × 删除'
-        : '共 ' + stocks.length + ' 只' + (stocks.length > 5 ? ' · 滚动查看' : '')) +
+        : '共 ' + stocks.length + ' 只' + (stocks.length > 6 ? ' · 滚动查看' : '')) +
       '</span></div>' +
       '</div>' +
       addPanel +
       '</section>' +
       '</div>';
 
+    animateNext = false;
     bindSearch();
   }
 
-  function weatherCard(weather) {
-    if (!weather) {
-      return '<section class="card weather" data-nav="weather">' +
-        '<div class="chart-empty">天气加载中…</div></section>';
+  // ---------------------------------------------------------------- tabs
+
+  /**
+   * 读取上次停留的页签；浏览器独立视图固定为股票页，读取失败时返回默认值。
+   * @returns {string} stock / weather / clipboard。
+   */
+  function loadTab() {
+    if (webMode) return 'stock';
+    try {
+      const saved = localStorage.getItem(TAB_KEY);
+      if (TABS.some(item => item.key === saved)) return saved;
+    } catch {
+      // localStorage 不可用时使用默认页签
+    }
+    return 'stock';
+  }
+
+  /**
+   * 记住当前页签，下次打开面板时恢复。
+   */
+  function saveTab() {
+    try {
+      localStorage.setItem(TAB_KEY, tab);
+    } catch {
+      // 存储不可用时忽略
+    }
+  }
+
+  /**
+   * 切换页签：若正处在详情等二级视图，先通知主机结束详情；随后重置页内临时状态并重新渲染。
+   * @param {string} next 目标页签：stock / weather / clipboard。
+   */
+  function switchTab(next) {
+    if (next === tab || !TABS.some(item => item.key === next)) return;
+
+    if (view !== 'home') {
+      bridge.post({ type: 'closeDetail' });
+      detailSecid = null;
+      detailPeriod = 'day';
+      lastDetail = null;
+      lastKline = null;
+      navStack = [];
     }
 
-    const forecast = (weather.daily || []).slice(0, 6).map(day =>
-      '<div class="wx-day">' +
-      '<span class="d-day">' + esc(day.weekday) + '</span>' +
-      '<span class="d-ico">' + weatherSvg(day.code, true) + '</span>' +
-      '<span class="d-desc">' + esc(describe(day.code)) + '</span>' +
-      '<span class="d-range">' + Math.round(day.min) + '°~' + Math.round(day.max) + '°</span>' +
-      '</div>'
-    ).join('');
+    resetAddPanel();
+    cancelClearConfirm();
+    clipQuery = '';
+    tab = next;
+    view = 'home';
+    animateNext = true;
+    saveTab();
 
-    return '<section class="card weather" data-nav="weather">' +
-      '<div class="weather-inner">' +
-      '<div class="weather-top">' +
-      '<div class="wx-main">' +
-      '<span class="wx-icon">' + weatherSvg(weather.weatherCode, weather.isDay) + '</span>' +
-      '<div><div class="wx-temp">' + Math.round(weather.temp) + '<sup>°</sup></div>' +
-      '<div class="wx-desc">' + esc(weather.city) + ' · ' + esc(weather.text) + '</div></div>' +
+    if (tab === 'clipboard') bridge.post({ type: 'getClipboard' });
+    renderHome();
+  }
+
+  /**
+   * 同步页签栏：仅在面板模式的根视图显示，并高亮当前页签。
+   */
+  function syncTabbar() {
+    const bar = document.getElementById('tabbar');
+    if (!bar) return;
+
+    const show = !webMode && view === 'home';
+    bar.hidden = !show;
+    app.classList.toggle('tabbed', show);
+    if (!show) return;
+
+    if (!bar.childElementCount) {
+      bar.innerHTML = TABS.map(item =>
+        '<button class="tab-btn" data-tab="' + item.key + '" role="tab">' +
+        icon(item.icon) + '<span>' + item.label + '</span></button>'
+      ).join('');
+    }
+
+    bar.querySelectorAll('.tab-btn').forEach(btn => {
+      const active = btn.dataset.tab === tab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  // ---------------------------------------------------------------- weather tab
+
+  /**
+   * 整数文本：四舍五入，非数字返回 --。
+   * @param {number} value 数值。
+   * @returns {string} 整数文本。
+   */
+  function intText(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? String(Math.round(number)) : '--';
+  }
+
+  /**
+   * 天气页主视觉主题：按天气种类（晴天区分昼夜）返回类名。
+   * @param {object} weather 天气数据。
+   * @returns {string} 形如 k-sun / k-night / k-rain 的类名。
+   */
+  function weatherTheme(weather) {
+    const kind = weatherKind(weather.weatherCode);
+    if (kind === 'sun' && weather.isDay === false) return 'k-night';
+    return 'k-' + kind;
+  }
+
+  /**
+   * 空气质量等级对应的类名（aqi-1 优 ～ aqi-6 严重）。
+   * @param {number} aqi 空气质量指数。
+   * @returns {string} 类名。
+   */
+  function aqiClass(aqi) {
+    const value = Number(aqi);
+    if (!(value > 0)) return 'aqi-0';
+    if (value <= 50) return 'aqi-1';
+    if (value <= 100) return 'aqi-2';
+    if (value <= 150) return 'aqi-3';
+    if (value <= 200) return 'aqi-4';
+    if (value <= 300) return 'aqi-5';
+    return 'aqi-6';
+  }
+
+  /**
+   * 生成一个指标小块。
+   * @param {string} iconName 图标名。
+   * @param {string} key 指标名称。
+   * @param {string} value 指标值。
+   * @param {boolean} wide 是否使用更宽的列。
+   * @returns {string} HTML 片段。
+   */
+  function wxTile(iconName, key, value, wide) {
+    return '<div class="wxp-tile' + (wide ? ' wide' : '') + '">' +
+      '<div class="k">' + icon(iconName) + esc(key) + '</div>' +
+      '<div class="v">' + esc(value) + '</div></div>';
+  }
+
+  /**
+   * 取前 6 天有效的逐日预报（最低 / 最高气温均为数字）。
+   * @param {Array} daily 逐日预报。
+   * @returns {Array} 有效的预报项。
+   */
+  function weatherDays(daily) {
+    return (Array.isArray(daily) ? daily : [])
+      .filter(day => Number.isFinite(Number(day.min)) && Number.isFinite(Number(day.max)))
+      .slice(0, 6);
+  }
+
+  /**
+   * 逐日温度范围条：以这 6 天的最低 / 最高气温为量程，画出每天的温度区间。
+   * @param {Array} days 有效的逐日预报。
+   * @returns {string} HTML 片段。
+   */
+  function weatherDaysHtml(days) {
+    if (!days.length) return '<div class="chart-empty">暂无预报数据</div>';
+
+    const lows = days.map(day => Number(day.min));
+    const highs = days.map(day => Number(day.max));
+    const lowest = Math.min(...lows);
+    const highest = Math.max(...highs);
+    const span = Math.max(1, highest - lowest);
+
+    return days.map((day, index) => {
+      const low = Number(day.min);
+      const high = Number(day.max);
+      const left = (low - lowest) / span * 100;
+      const right = (highest - high) / span * 100;
+      return '<div class="wxp-day' + (index === 0 ? ' today' : '') + '">' +
+        '<span class="day">' + esc(day.weekday) + '</span>' +
+        '<span class="ico">' + weatherSvg(day.code, true) + '</span>' +
+        '<span class="desc">' + esc(describe(day.code)) + '</span>' +
+        '<span class="lo">' + Math.round(low) + '°</span>' +
+        '<span class="wxp-range"><i style="left:' + left.toFixed(1) + '%;right:' + right.toFixed(1) + '%"></i></span>' +
+        '<span class="hi">' + Math.round(high) + '°</span>' +
+        '</div>';
+    }).join('');
+  }
+
+  /**
+   * 渲染「天气」页：主视觉 + 指标 + 12 小时温度曲线 + 逐日温度范围。
+   */
+  function renderWeatherTab() {
+    const weather = state.weather;
+
+    if (!weather) {
+      app.innerHTML =
+        '<div class="home' + (animateNext ? ' enter' : '') + '">' +
+        '<section class="card page wxp-page">' +
+        '<div class="sk wxp-sk-hero"></div>' +
+        '<div class="wxp-tiles">' + '<div class="sk wxp-sk-tile"></div>'.repeat(4) + '</div>' +
+        '<div class="sk wxp-sk-block"></div>' +
+        '<div class="sk wxp-sk-block last"></div>' +
+        '</section></div>';
+      animateNext = false;
+      return;
+    }
+
+    const aqi = Number(weather.aqi) > 0 ? Math.round(Number(weather.aqi)) : 0;
+    const days = weatherDays(weather.daily);
+
+    app.innerHTML =
+      '<div class="home' + (animateNext ? ' enter' : '') + '">' +
+      '<section class="card page wxp-page">' +
+      '<div class="wxp-hero ' + weatherTheme(weather) + '">' +
+      '<span class="wxp-icon">' + weatherSvg(weather.weatherCode, weather.isDay) + '</span>' +
+      '<div class="wxp-main">' +
+      '<div class="wxp-temp">' + intText(weather.temp) + '<sup>°</sup></div>' +
+      '<div class="wxp-desc">' + esc(weather.text) + '</div>' +
+      '<div class="wxp-city">' + esc(weather.city) +
+      (weather.updatedAt ? ' · 更新 ' + timeText(weather.updatedAt) : '') + '</div>' +
       '</div>' +
-      '<div class="wx-grid">' +
-      statBlock('湿度', weather.humidity + '%') +
-      statBlock('风速', fmt(weather.windSpeed, 1) + ' km/h') +
-      statBlock('空气质量', weather.aqi > 0 ? weather.aqiText + ' ' + weather.aqi : '--') +
-      statBlock('降水概率', (weather.precipProb || 0) + '%') +
-      '</div></div>' +
-      '<div class="wx-forecast">' + forecast + '</div>' +
-      '</div></section>';
+      '<div class="wxp-badges">' +
+      '<span class="wxp-badge"><span class="k">体感</span>' + intText(weather.feelsLike) + '°</span>' +
+      '<span class="wxp-badge ' + aqiClass(aqi) + '"><i class="dot"></i>' +
+      (aqi > 0 ? esc(weather.aqiText) + ' ' + aqi : '空气质量 --') + '</span>' +
+      '</div>' +
+      '</div>' +
+      '<div class="wxp-tiles">' +
+      wxTile('drop', '湿度', intText(weather.humidity) + '%') +
+      wxTile('wind', '风速', fmt(weather.windSpeed, 1) + ' km/h') +
+      wxTile('umbrella', '降水概率', intText(weather.precipProb || 0) + '%') +
+      wxTile('sunrise', '日出 / 日落', (weather.sunrise || '--') + ' / ' + (weather.sunset || '--'), true) +
+      '</div>' +
+      '<div class="wxp-block">' +
+      '<div class="wxp-block-head"><span class="wxp-block-title">未来 12 小时</span>' +
+      '<span class="wxp-block-sub">气温 °C</span></div>' +
+      '<div class="wxp-hourly" id="wxHourly"></div>' +
+      '</div>' +
+      '<div class="wxp-block">' +
+      '<div class="wxp-block-head"><span class="wxp-block-title">逐日预报</span>' +
+      '<span class="wxp-block-sub">最低 / 最高 °C</span></div>' +
+      '<div class="wxp-days">' + weatherDaysHtml(days) + '</div>' +
+      '</div>' +
+      '</section>' +
+      '</div>';
+
+    animateNext = false;
+
+    // 曲线按容器实际尺寸绘制，保证图中文字为真实字号
+    const box = document.getElementById('wxHourly');
+    if (box) {
+      box.innerHTML = tempChart(
+        weather.hourly || [],
+        Math.max(240, Math.floor(box.clientWidth)),
+        Math.max(60, Math.floor(box.clientHeight))
+      );
+    }
   }
 
   function statBlock(key, value) {
     return '<div class="wx-stat"><div class="k">' + esc(key) + '</div><div class="v">' + esc(value) + '</div></div>';
+  }
+
+  // ---------------------------------------------------------------- clipboard tab
+
+  /**
+   * 把字节数格式化为便于阅读的大小。
+   * @param {number} bytes 字节数。
+   * @returns {string} 形如 1.2 MB / 34 KB / 512 B；无效时返回空串。
+   */
+  function fmtSize(bytes) {
+    const number = Number(bytes);
+    if (!Number.isFinite(number) || number <= 0) return '';
+    if (number >= 1048576) return (number / 1048576).toFixed(1) + ' MB';
+    if (number >= 1024) return Math.round(number / 1024) + ' KB';
+    return Math.round(number) + ' B';
+  }
+
+  /**
+   * 取路径中的文件名部分（兼容 \ 与 /）。
+   * @param {string} path 完整路径。
+   * @returns {string} 文件名。
+   */
+  function fileName(path) {
+    return String(path).replace(/^.*[\\/]/, '');
+  }
+
+  /**
+   * 取链接的主机名，解析失败时返回空串。
+   * @param {string} url 链接。
+   * @returns {string} 主机名，如 github.com。
+   */
+  function hostName(url) {
+    try {
+      return new URL(url).host;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * 剪贴板记录的时间：今天只显示时分，昨天加「昨天」，同年显示月日，否则显示年月日。
+   * @param {string} value ISO 时间字符串。
+   * @returns {string} 时间文本。
+   */
+  function clipTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    const clock = pad(date.getHours()) + ':' + pad(date.getMinutes());
+    const now = new Date();
+    const dayStart = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((dayStart(now) - dayStart(date)) / 86400000);
+    if (diffDays === 0) return clock;
+    if (diffDays === 1) return '昨天 ' + clock;
+    if (date.getFullYear() === now.getFullYear()) return (date.getMonth() + 1) + '月' + date.getDate() + '日';
+    return date.getFullYear() + '/' + (date.getMonth() + 1) + '/' + date.getDate();
+  }
+
+  /**
+   * 规范化记录类型：未知类型按文本处理。
+   * @param {object} item 剪贴板记录。
+   * @returns {string} text / link / file / image。
+   */
+  function clipKind(item) {
+    return CLIP_KINDS[item.kind] ? item.kind : 'text';
+  }
+
+  /**
+   * 计算一条记录在列表中显示的内容文字、悬停提示和元信息。
+   * @param {object} item 剪贴板记录。
+   * @param {string} kind 规范化后的类型。
+   * @returns {{ text: string, title: string, meta: string }} 显示信息。
+   */
+  function clipInfo(item, kind) {
+    const time = clipTime(item.copiedAt);
+    const count = Number(item.copyCount) > 1 ? '×' + Number(item.copyCount) : '';
+    let text = '';
+    let title = '';
+    let extra = '';
+
+    if (kind === 'file') {
+      const files = Array.isArray(item.files) ? item.files.filter(Boolean) : [];
+      text = files.length > 1
+        ? fileName(files[0]) + ' 等 ' + files.length + ' 个文件'
+        : (files[0] || '');
+      title = files.join('\n');
+      extra = files.length ? files.length + ' 项' : '';
+    } else if (kind === 'image') {
+      const width = Number(item.imageWidth);
+      const height = Number(item.imageHeight);
+      text = width > 0 && height > 0 ? '图片（' + width + ' × ' + height + '）' : '图片';
+      extra = fmtSize(item.size);
+    } else {
+      text = String(item.text == null ? '' : item.text);
+      title = text.slice(0, 300);
+      extra = kind === 'link' ? hostName(text) : text.length + ' 字';
+    }
+
+    return {
+      text: text || '（空内容）',
+      title,
+      meta: [CLIP_KINDS[kind], extra, time, count].filter(Boolean).join(' · ')
+    };
+  }
+
+  /**
+   * 生成一条剪贴板记录行。
+   * @param {object} item 剪贴板记录。
+   * @returns {string} HTML 片段。
+   */
+  function clipRowHtml(item) {
+    const kind = clipKind(item);
+    const info = clipInfo(item, kind);
+    const stateClass = item.id === flashId ? ' copied' : (item.id === pendingId ? ' copying' : '');
+
+    return '<div class="clip-row' + stateClass + '" data-id="' + esc(item.id) + '"' +
+      (info.title ? ' title="' + esc(info.title) + '"' : '') + '>' +
+      '<div class="clip-thumb k-' + kind + '">' + icon(kind) +
+      (item.thumbUrl ? '<img loading="lazy" alt="" src="' + esc(item.thumbUrl) + '">' : '') +
+      '</div>' +
+      '<div class="clip-main"><div class="clip-text">' + esc(info.text) + '</div>' +
+      '<div class="clip-meta">' + esc(info.meta) + '</div></div>' +
+      '<div class="clip-state"><span class="clip-ok">' + icon('check') + '已复制</span>' +
+      '<button class="clip-del" data-del="' + esc(item.id) + '" title="删除这条记录">×</button></div>' +
+      '</div>';
+  }
+
+  /**
+   * 剪贴板列表内容：加载中显示骨架屏，有关键字时按内容过滤，无记录时显示空状态。
+   * @returns {string} HTML 片段。
+   */
+  function clipboardListHtml() {
+    if (!clipLoaded) {
+      return ('<div class="clip-sk"><div class="sk thumb"></div><div class="lines">' +
+        '<div class="sk l1"></div><div class="sk l2"></div></div></div>').repeat(6);
+    }
+
+    const query = clipQuery.toLowerCase();
+    const items = query
+      ? clipItems.filter(item => clipInfo(item, clipKind(item)).text.toLowerCase().includes(query))
+      : clipItems;
+
+    if (items.length) return items.map(clipRowHtml).join('');
+    if (query) {
+      return '<div class="clip-empty">' + icon('search') + '<div>没有匹配的记录</div></div>';
+    }
+    return '<div class="clip-empty">' + icon('clipboard') + '<div>还没有剪贴板记录</div>' +
+      '<div class="hint">复制文字、链接、文件或图片后会出现在这里</div></div>';
+  }
+
+  /**
+   * 计数徽章文字：当前条数 / 上限。
+   * @returns {string} 形如 12 / 100。
+   */
+  function clipCountText() {
+    return clipItems.length + ' / ' + clipMax;
+  }
+
+  /**
+   * 渲染「剪贴板」页：标题与计数、暂停 / 清空工具、搜索框、记录列表。
+   */
+  function renderClipboardTab() {
+    app.innerHTML =
+      '<div class="home' + (animateNext ? ' enter' : '') + '">' +
+      '<section class="card page clip-page' + (confirmClear ? ' confirm' : '') + '" id="clipPage">' +
+      '<div class="clip-head">' +
+      '<div class="clip-title">' + icon('clipboard') + '剪贴板' +
+      '<span class="clip-count" id="clipCount"></span></div>' +
+      '<div class="clip-confirm"><span>清空全部记录？</span>' +
+      '<button class="clip-tool yes" id="clipClearYes">清空</button>' +
+      '<button class="clip-tool" id="clipClearNo">取消</button></div>' +
+      '<div class="clip-tools">' +
+      '<button class="clip-tool" id="clipPauseBtn">' +
+      icon(clipPaused ? 'play' : 'pause') + (clipPaused ? '继续记录' : '暂停记录') + '</button>' +
+      '<button class="clip-tool danger" id="clipClearBtn" title="清空全部记录">' +
+      icon('trash') + '清空</button>' +
+      '</div></div>' +
+      '<div class="clip-search' + (clipQuery ? ' has' : '') + '">' + icon('search') +
+      '<input id="clipSearchInput" maxlength="40" autocomplete="off" placeholder="搜索剪贴板内容…" value="' +
+      esc(clipQuery) + '">' +
+      '<button class="clear" id="clipSearchClear" title="清除搜索">×</button></div>' +
+      '<div class="clip-list" id="clipList"></div>' +
+      '</section>' +
+      '</div>';
+
+    animateNext = false;
+
+    const input = document.getElementById('clipSearchInput');
+    if (input) input.addEventListener('input', () => setClipQuery(input.value));
+
+    syncClipboardView();
+  }
+
+  /**
+   * 局部刷新剪贴板页（列表、计数、暂停按钮、暂停横幅），不重建搜索框以保持输入焦点。
+   */
+  function syncClipboardView() {
+    const page = document.getElementById('clipPage');
+    if (!page) return;
+
+    const count = document.getElementById('clipCount');
+    if (count) count.textContent = clipCountText();
+
+    const pause = document.getElementById('clipPauseBtn');
+    if (pause) {
+      pause.classList.toggle('active', clipPaused);
+      pause.title = clipPaused ? '恢复记录剪贴板' : '暂停记录，复制的内容不会被保存';
+      pause.innerHTML = icon(clipPaused ? 'play' : 'pause') + (clipPaused ? '继续记录' : '暂停记录');
+    }
+
+    const list = document.getElementById('clipList');
+    if (!list) return;
+    list.innerHTML = clipboardListHtml();
+    bindClipImages(list);
+
+    let banner = page.querySelector('.clip-banner');
+    if (clipPaused && !banner) {
+      banner = document.createElement('div');
+      banner.className = 'clip-banner';
+      banner.innerHTML = icon('pause') + '已暂停记录：新的复制内容不会保存到历史';
+      page.insertBefore(banner, list);
+    } else if (!clipPaused && banner) {
+      banner.remove();
+    }
+  }
+
+  /**
+   * 更新搜索关键字并刷新列表。
+   * @param {string} value 输入框内容。
+   */
+  function setClipQuery(value) {
+    clipQuery = value;
+    const box = document.querySelector('.clip-search');
+    if (box) box.classList.toggle('has', !!clipQuery);
+
+    const list = document.getElementById('clipList');
+    if (list) {
+      list.innerHTML = clipboardListHtml();
+      bindClipImages(list);
+    }
+  }
+
+  /**
+   * 清空搜索框并恢复完整列表。
+   */
+  function clearClipSearch() {
+    const input = document.getElementById('clipSearchInput');
+    if (input) input.value = '';
+    setClipQuery('');
+  }
+
+  /**
+   * 为缩略图绑定加载失败处理：失败时移除图片，露出下方的类型图标。
+   * @param {Element} scope 查找范围。
+   */
+  function bindClipImages(scope) {
+    scope.querySelectorAll('.clip-thumb img').forEach(img => {
+      img.addEventListener('error', () => img.remove());
+    });
+  }
+
+  /**
+   * 按记录 ID 查找列表行元素。
+   * @param {string} id 记录 ID。
+   * @returns {Element|null} 行元素。
+   */
+  function findClipRow(id) {
+    const rows = document.querySelectorAll('.clip-row[data-id]');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].dataset.id === id) return rows[i];
+    }
+    return null;
+  }
+
+  /**
+   * 点击记录：请求主机把该条内容重新写入剪贴板。正在选择文字时不触发。
+   * @param {Element} row 记录行元素。
+   */
+  function copyClipboard(row) {
+    const selection = window.getSelection();
+    if (selection && selection.toString().length) return;
+
+    const id = row.dataset.id;
+    if (id === pendingId) return;
+    pendingId = id;
+    row.classList.add('copying');
+
+    // 演示模式没有主机，直接显示「已复制」
+    if (!host) {
+      markCopied(id);
+      return;
+    }
+
+    bridge.post({ type: 'copyClipboard', id });
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => {
+      const stale = findClipRow(pendingId);
+      if (stale) stale.classList.remove('copying');
+      pendingId = '';
+    }, 4000);
+  }
+
+  /**
+   * 主机确认已写入剪贴板：在对应行闪现「已复制」。
+   * @param {string} id 记录 ID。
+   */
+  function markCopied(id) {
+    clearTimeout(pendingTimer);
+    if (pendingId === id) pendingId = '';
+    flashId = id;
+
+    const row = findClipRow(id);
+    if (row) {
+      row.classList.remove('copying');
+      row.classList.add('copied');
+    }
+
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashId = '';
+      const current = findClipRow(id);
+      if (current) current.classList.remove('copied');
+    }, 1400);
+  }
+
+  /**
+   * 进入「清空」的行内二次确认，5 秒无操作自动取消。
+   */
+  function armClearConfirm() {
+    if (!clipItems.length) {
+      showToast('没有可清空的记录');
+      return;
+    }
+    confirmClear = true;
+    const page = document.getElementById('clipPage');
+    if (page) page.classList.add('confirm');
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(cancelClearConfirm, 5000);
+  }
+
+  /**
+   * 退出「清空」的二次确认。
+   */
+  function cancelClearConfirm() {
+    clearTimeout(confirmTimer);
+    if (!confirmClear) return;
+    confirmClear = false;
+    const page = document.getElementById('clipPage');
+    if (page) page.classList.remove('confirm');
+  }
+
+  /**
+   * 剪贴板页的点击分发：删除 → 清空确认 → 暂停 → 清除搜索 → 点击记录复制。
+   * @param {Event} event 点击事件。
+   */
+  function handleClipboardClick(event) {
+    const target = event.target;
+    if (!target.closest) return;
+
+    const del = target.closest('.clip-del[data-del]');
+    if (del) {
+      bridge.post({ type: 'removeClipboard', id: del.dataset.del });
+      return;
+    }
+    if (target.closest('#clipClearYes')) {
+      cancelClearConfirm();
+      bridge.post({ type: 'clearClipboard' });
+      return;
+    }
+    if (target.closest('#clipClearNo')) {
+      cancelClearConfirm();
+      return;
+    }
+    if (target.closest('#clipClearBtn')) {
+      armClearConfirm();
+      return;
+    }
+    if (target.closest('#clipPauseBtn')) {
+      bridge.post({ type: 'clipboardPause', paused: !clipPaused });
+      return;
+    }
+    if (target.closest('#clipSearchClear')) {
+      clearClipSearch();
+      return;
+    }
+
+    const row = target.closest('.clip-row[data-id]');
+    if (row) copyClipboard(row);
   }
 
   // ---------------------------------------------------------------- watchlist view
@@ -514,6 +1194,7 @@
       '</section>';
 
     bindSearch();
+    syncTabbar();
   }
 
   function bindSearch() {
@@ -608,11 +1289,18 @@
     results.innerHTML = searchResultsHtml();
   }
 
-  function closeAddPanel() {
+  /**
+   * 关闭添加面板但不重绘（切换页签时使用，随后会整体重新渲染）。
+   */
+  function resetAddPanel() {
     searchOpen = false;
     searchQuery = '';
     searchResults = [];
     clearTimeout(searchTimer);
+  }
+
+  function closeAddPanel() {
+    resetAddPanel();
 
     if (view === 'home') renderHome();
     else if (view === 'watchlist') renderWatchlist();
@@ -1124,6 +1812,7 @@
       periodLabel(detailPeriod) + '加载中…</div></div>' +
       '<div class="detail-stats" id="dStats">' + detailStats(quote) + '</div>' +
       '</div></section>';
+    syncTabbar();
   }
 
   function updateDetailQuote() {
@@ -1214,6 +1903,7 @@
         '<div class="view-head"><button class="back-btn" id="backBtn">‹</button>' +
         '<div><div class="view-title">天气</div><div class="view-sub">北京</div></div></div>' +
         '<div class="chart-empty">天气加载中…</div></section>';
+      syncTabbar();
       return;
     }
 
@@ -1250,6 +1940,7 @@
       '<div class="wx-detail-chart">' + tempChart(weather.hourly || []) + '</div>' +
       '<div class="wx-daily-list">' + daily + '</div>' +
       '</div></section>';
+    syncTabbar();
   }
 
   function describe(code) {
@@ -1264,14 +1955,21 @@
     return table[value] || '多云';
   }
 
-  function tempChart(hourly) {
+  /**
+   * 12 小时温度曲线（面积折线图）。
+   * @param {Array} hourly 逐小时数据（time / temp）。
+   * @param {number} width 画布宽度（像素），默认 360。
+   * @param {number} height 画布高度（像素），默认 160。
+   * @returns {string} SVG 字符串；数据不足时返回占位提示。
+   */
+  function tempChart(hourly, width, height) {
     const points = hourly.slice(0, 12);
     if (points.length < 2) {
       return '<div class="chart-empty">暂无逐小时数据</div>';
     }
 
-    const width = 360;
-    const height = 160;
+    width = width > 0 ? width : 360;
+    height = height > 0 ? height : 160;
     const padLeft = 10;
     const padRight = 12;
     const padTop = 24;
@@ -1361,6 +2059,12 @@
     }
 
     if (view === 'home') {
+      // 剪贴板页的点击单独分发
+      if (tab === 'clipboard') {
+        handleClipboardClick(event);
+        return;
+      }
+
       if (event.target.closest('#webBtn')) {
         bridge.post({ type: 'openWeb' });
         event.stopPropagation();
@@ -1422,11 +2126,6 @@
       if (webCard) {
         openDetail(webCard.dataset.secid);
         return;
-      }
-
-      const card = event.target.closest('.card[data-nav]');
-      if (card && card.dataset.nav === 'weather') {
-        openWeather();
       }
       return;
     }
@@ -1533,11 +2232,24 @@
     rowDrag = null;
   });
 
+  // Esc 逐层退出：二级视图 → 添加面板 → 清空确认 → 剪贴板搜索 → 关闭面板
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    if (view === 'home') bridge.post({ type: 'close' });
-    else goBack();
+    if (view !== 'home') goBack();
+    else if (searchOpen) closeAddPanel();
+    else if (confirmClear) cancelClearConfirm();
+    else if (tab === 'clipboard' && clipQuery) clearClipSearch();
+    else bridge.post({ type: 'close' });
   });
+
+  // 页签栏点击：切换页签
+  const tabbar = document.getElementById('tabbar');
+  if (tabbar) {
+    tabbar.addEventListener('click', event => {
+      const btn = event.target.closest('.tab-btn[data-tab]');
+      if (btn) switchTab(btn.dataset.tab);
+    });
+  }
 
   document.addEventListener('contextmenu', event => event.preventDefault());
 
@@ -1633,6 +2345,7 @@
     if (!message || !message.type) return;
 
     if (message.type === 'state') {
+      const previousWeatherAt = state.weather ? state.weather.updatedAt : null;
       state = {
         weather: message.weather || state.weather,
         quotes: Array.isArray(message.quotes) ? message.quotes : [],
@@ -1642,10 +2355,38 @@
         updatedAt: message.updatedAt || state.updatedAt
       };
 
-      if (view === 'home') renderHome();
-      else if (view === 'watchlist') renderWatchlist();
+      if (view === 'home') {
+        // 天气页仅在天气数据更新时重绘；剪贴板页不随行情推送重绘
+        if (tab === 'stock') renderHome();
+        else if (tab === 'weather' && (state.weather ? state.weather.updatedAt : null) !== previousWeatherAt) {
+          renderHome();
+        }
+      } else if (view === 'watchlist') renderWatchlist();
       else if (view === 'weather') renderWeatherDetail();
       else if (view === 'detail') updateDetailQuote();
+      return;
+    }
+
+    if (message.type === 'clipboard') {
+      clipItems = Array.isArray(message.items) ? message.items : [];
+      clipPaused = !!message.paused;
+      clipMax = Number(message.max) > 0 ? Number(message.max) : 100;
+      clipLoaded = true;
+      if (view === 'home' && tab === 'clipboard') syncClipboardView();
+      return;
+    }
+
+    if (message.type === 'clipboardCopied') {
+      if (!message.ok) {
+        const failed = findClipRow(message.id);
+        if (failed) failed.classList.remove('copying');
+        if (pendingId === message.id) pendingId = '';
+        clearTimeout(pendingTimer);
+        showToast(message.warning || '复制失败，请重试');
+        return;
+      }
+      markCopied(message.id);
+      if (message.warning) showToast(message.warning);
       return;
     }
 
@@ -1875,9 +2616,46 @@
       updatedAt: new Date().toISOString()
     };
 
+    // 剪贴板演示数据（缩略图用内联 SVG 代替真实图片）
+    const demoThumb = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='112' height='63'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236aa8ff'/%3E%3Cstop offset='1' stop-color='%23b7e3ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='112' height='63' fill='url(%23g)'/%3E%3Ccircle cx='84' cy='20' r='10' fill='%23fff7d6'/%3E%3Cpath d='M0 63L34 30l24 22 20-16 34 27z' fill='%233f7fd0' opacity='.55'/%3E%3C/svg%3E";
+    const now = Date.now();
+    clipItems = [
+      {
+        id: 'demo-text', kind: 'text', size: 132, copyCount: 3,
+        text: '会议纪要：周三 10:00 评审剪贴板面板交互稿，请提前准备好原型和标注。',
+        copiedAt: new Date(now - 120000).toISOString()
+      },
+      {
+        id: 'demo-link', kind: 'link', size: 47, copyCount: 2,
+        text: 'https://github.com/AlexRanderLance/TaskbarWidgetWin',
+        copiedAt: new Date(now - 1800000).toISOString()
+      },
+      {
+        id: 'demo-image', kind: 'image', size: 486220, copyCount: 1,
+        thumbUrl: demoThumb, imageWidth: 1920, imageHeight: 1080,
+        copiedAt: new Date(now - 7200000).toISOString()
+      },
+      {
+        id: 'demo-file', kind: 'file', size: 0, copyCount: 1,
+        files: ['H:\\1HarmonyDevelope\\taskbar\\TaskbarWidgetWin\\README.md',
+          'H:\\1HarmonyDevelope\\taskbar\\TaskbarWidgetWin\\src\\Ui\\style.css'],
+        copiedAt: new Date(now - 86400000).toISOString()
+      },
+      {
+        id: 'demo-json', kind: 'text', size: 42, copyCount: 1,
+        text: '{"type":"clipboard","paused":false,"max":100}',
+        copiedAt: new Date(now - 86400000 * 3).toISOString()
+      }
+    ];
+    clipLoaded = true;
+
+    // ?tab=weather|clipboard 可直接预览指定页签；?view=… 预览二级视图
+    const params = new URLSearchParams(window.location.search);
+    const previewTab = params.get('tab');
+    if (TABS.some(item => item.key === previewTab)) tab = previewTab;
+
     renderHome();
 
-    const params = new URLSearchParams(window.location.search);
     const previewView = params.get('view');
     if (previewView === 'watchlist') openWatchlist();
     else if (previewView === 'weather') openWeather();
@@ -1886,6 +2664,9 @@
       showToast('预览模式：桌面端运行时显示实时数据');
     }
   }
+
+  // 启动：恢复上次停留的页签（首次为股票页）
+  tab = loadTab();
 
   if (host) {
     bridge.post({ type: 'ready' });
@@ -1909,12 +2690,4 @@
   } else {
     demo();
   }
-
-  setInterval(() => {
-    if (webMode || view !== 'home') return;
-    const pages = Math.ceil(getIndices().length / 4);
-    if (pages <= 1) return;
-    indexPage = (indexPage + 1) % pages;
-    renderIndexStrip();
-  }, 5000);
 })();

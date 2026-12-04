@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
@@ -46,6 +46,7 @@ namespace TaskbarWidget.App
         private readonly DispatcherTimer _marketTimer;
         private readonly DispatcherTimer _weatherTimer;
         private readonly DispatcherTimer _detailTimer;
+        private readonly ClipboardHistory _clipboard = new ClipboardHistory();
 
         private List<Quote> _quotes = new List<Quote>();
         private readonly Dictionary<string, Spark> _sparks = new Dictionary<string, Spark>();
@@ -59,12 +60,27 @@ namespace TaskbarWidget.App
         private string _detailSecid;
         private string _detailPeriod = "day";
         private CancellationTokenSource _searchCts;
+        private bool _panelOpen;
 
+        /// <summary>向面板推送消息的事件（参数为可 JSON 序列化的对象）。</summary>
         public event Action<object> Message;
 
+        /// <summary>
+        /// 构造函数：保存当前 Dispatcher，创建行情 / 天气 / 分时定时器，并订阅剪贴板变化。
+        /// 必须在 UI 线程上调用。
+        /// </summary>
         public WidgetController()
         {
             _dispatcher = Dispatcher.CurrentDispatcher;
+
+            _clipboard.Changed += () =>
+            {
+                // 仅在面板打开时推送，面板隐藏期间不产生消息
+                if (_panelOpen)
+                {
+                    PushClipboard();
+                }
+            };
 
             _marketTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
             _marketTimer.Tick += (_, __) =>
@@ -105,6 +121,7 @@ namespace TaskbarWidget.App
         public void Start()
         {
             LoadCaches();
+            _clipboard.Start();
             PushState();
             WriteStrip();
 
@@ -115,14 +132,22 @@ namespace TaskbarWidget.App
             _weatherTimer.Start();
         }
 
+        /// <summary>
+        /// 向面板重新推送一次状态数据。
+        /// </summary>
         public void SendState()
         {
             PushState();
         }
 
+        /// <summary>
+        /// 面板打开：标记面板状态并推送行情与剪贴板数据，必要时触发一次刷新。
+        /// </summary>
         public void OnPanelOpened()
         {
+            _panelOpen = true;
             PushState();
+            PushClipboard();
 
             var now = DateTime.Now;
             if (MarketHours.IsOpen(now))
@@ -143,11 +168,19 @@ namespace TaskbarWidget.App
             }
         }
 
+        /// <summary>
+        /// 面板关闭：清除面板标记并结束详情轮询。
+        /// </summary>
         public void OnPanelClosed()
         {
+            _panelOpen = false;
             CloseDetail();
         }
 
+        /// <summary>
+        /// 处理前端（WebView）发来的消息，按 type 分发到对应功能。
+        /// </summary>
+        /// <param name="root">消息 JSON 对象。</param>
         public void HandleUiMessage(JObject root)
         {
             var type = root.Value<string>("type");
@@ -159,6 +192,7 @@ namespace TaskbarWidget.App
             {
                 case "ready":
                     PushState();
+                    PushClipboard();
                     break;
                 case "openDetail":
                     OpenDetail(Text(root, "secid"), Text(root, "period"));
@@ -189,7 +223,50 @@ namespace TaskbarWidget.App
                     _ = RefreshWeatherAsync(true);
                     Toast("正在刷新数据");
                     break;
+                case "getClipboard":
+                    PushClipboard();
+                    break;
+                case "copyClipboard":
+                    RestoreClipboard(Text(root, "id"));
+                    break;
+                case "removeClipboard":
+                    _clipboard.Remove(Text(root, "id"));
+                    break;
+                case "clearClipboard":
+                    _clipboard.Clear();
+                    break;
+                case "clipboardPause":
+                    SetClipboardPaused(root.Value<bool?>("paused") == true);
+                    break;
             }
+        }
+
+        /// <summary>
+        /// 向面板推送一次剪贴板历史数据包。
+        /// </summary>
+        private void PushClipboard()
+        {
+            Emit(_clipboard.BuildPayload());
+        }
+
+        /// <summary>
+        /// 把指定剪贴板记录写回系统剪贴板，并把结果反馈给前端。
+        /// </summary>
+        /// <param name="id">记录 Id。</param>
+        private void RestoreClipboard(string id)
+        {
+            var ok = _clipboard.Restore(id, out var warning);
+            Emit(new { type = "clipboardCopied", id, ok, warning });
+        }
+
+        /// <summary>
+        /// 设置剪贴板记录的暂停状态，并立即推送最新数据。
+        /// </summary>
+        /// <param name="paused">true 表示暂停记录。</param>
+        private void SetClipboardPaused(bool paused)
+        {
+            _clipboard.SetPaused(paused);
+            PushClipboard();
         }
 
         public async Task RefreshQuotesAsync(bool force = false)
@@ -1169,6 +1246,9 @@ namespace TaskbarWidget.App
             return int.TryParse(token.ToString(), out var parsed) ? parsed : 0;
         }
 
+        /// <summary>
+        /// 释放资源：停止定时器、取消搜索、释放网络客户端与剪贴板监听。
+        /// </summary>
         public void Dispose()
         {
             _marketTimer.Stop();
@@ -1178,6 +1258,7 @@ namespace TaskbarWidget.App
             _eastmoney.Dispose();
             _tencent.Dispose();
             _weatherClient.Dispose();
+            _clipboard.Dispose();
         }
     }
 }

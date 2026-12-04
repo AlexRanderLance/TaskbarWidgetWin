@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
@@ -17,6 +17,8 @@ namespace TaskbarWidget.App.Data
         public static string StripFile => Path.Combine(Root, "strip.txt");
         public static string StripLayoutFile => Path.Combine(Root, "strip-layout.json");
         public static string KlineCacheDir => Path.Combine(Root, "KlineCache");
+        public static string ClipboardFile => Path.Combine(Root, "clipboard.json");
+        public static string ClipboardImageDir => Path.Combine(Root, "Clipboard");
         public static string LogFile => Path.Combine(Root, "log.txt");
         public static string WebViewDataDir => Path.Combine(Root, "WebView2");
 

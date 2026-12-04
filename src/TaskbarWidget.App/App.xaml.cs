@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -78,7 +78,7 @@ namespace TaskbarWidget.App
             _tray = new Forms.NotifyIcon
             {
                 Icon = _trayIcon ?? System.Drawing.SystemIcons.Application,
-                Text = "TaskbarWidget 天气 / 自选股",
+                Text = "TaskbarWidget 天气 / 自选股 / 剪贴板",
                 Visible = true,
                 ContextMenuStrip = BuildMenu()
             };

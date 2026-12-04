@@ -1,4 +1,11 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
+<!--
+  文件名   : index.html
+  所属项目 : TaskbarWidget（面板前端 src/Ui）
+  功能说明 : 面板入口页面。#tabbar 为固定的页签栏（股票 / 天气 / 剪贴板），
+             #app 为页面渲染容器，#toast 为全局轻提示。
+  备注     : 页签栏由 app.js 控制显示，浏览器独立视图与个股详情页中隐藏。
+-->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -7,6 +14,7 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <nav id="tabbar" hidden aria-label="面板页签"></nav>
   <div id="app"></div>
   <div id="toast" class="toast"></div>
   <script src="app.js"></script>
