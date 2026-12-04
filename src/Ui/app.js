@@ -2,8 +2,9 @@
 // 文件名   : app.js
 // 所属项目 : TaskbarWidget（面板前端 src/Ui）
 // 功能说明 : 面板单页应用脚本。负责「股票 / 天气 / 剪贴板」三个页签与个股详情的渲染和
-//             交互（点击复制、删除、搜索过滤、内联二次确认、涨幅排序、轮播多选、
-//             自选股拖拽排序），并通过 WebView2 消息桥与主机 WidgetController 通信。
+//             交互（点击复制、删除、搜索过滤、内联二次确认、涨幅排序、手动刷新行情、
+//             轮播多选、自选股拖拽排序），并通过 WebView2 消息桥与主机
+//             WidgetController 通信。
 //             运行模式：
 //               host —— WebView2 面板：window.chrome.webview 收发消息，功能完整
 //               web  —— 浏览器独立视图：仅股票，通过 /api/* 轮询
@@ -74,6 +75,9 @@
   const CLIP_TABLE_ROWS = 3;
   const CLIP_TABLE_COLS = 4;
 
+  // 手动刷新行情的最长等待时间（毫秒）：超时后恢复刷新按钮，避免图标一直旋转
+  const REFRESH_TIMEOUT = 15000;
+
   let state = {
     weather: null,
     quotes: [],
@@ -124,6 +128,9 @@
   let suppressRowClick = false;
   // 拖动排序期间到达的行情更新：先记下，动画结束后再重绘
   let stateDirty = false;
+  // 手动刷新行情进行中为 true；收到新的行情数据或等待超时后恢复为 false
+  let refreshing = false;
+  let refreshTimer = null;
   let host = false;
 
   const bridge = (() => {
@@ -230,6 +237,8 @@
     sort: '<path d="M4 7h16M4 12h10M4 17h5"/>',
     sortDesc: '<path d="M7 5v13"/><path d="M3.5 14.5L7 18l3.5-3.5"/><path d="M14 6h6M14 12h5M14 18h4"/>',
     sortAsc: '<path d="M7 19V6"/><path d="M3.5 9.5L7 6l3.5 3.5"/><path d="M14 6h6M14 12h5M14 18h4"/>',
+    // 刷新行情：顺时针旋转的箭头
+    refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66L21 10"/><path d="M21 4v6h-6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
     check: '<polyline points="5 12 10 17 19 7"/>',
@@ -528,6 +537,32 @@
   }
 
   /**
+   * 切换刷新按钮的「刷新中」状态：只更新按钮本身，不重绘整个页面。
+   * @param {boolean} value true 为开始刷新（图标旋转、按钮禁用），false 为结束刷新。
+   */
+  function setRefreshing(value) {
+    refreshing = value;
+    clearTimeout(refreshTimer);
+    const button = document.getElementById('refreshTool');
+    if (button) {
+      button.classList.toggle('busy', value);
+      if (value) button.setAttribute('disabled', '');
+      else button.removeAttribute('disabled');
+      button.title = value ? '刷新中…' : '刷新股价';
+    }
+    if (value) refreshTimer = setTimeout(() => setRefreshing(false), REFRESH_TIMEOUT);
+  }
+
+  /**
+   * 手动刷新全部行情：通知主机强制刷新指数与自选股行情，等待期间按钮显示为刷新中。
+   */
+  function requestRefresh() {
+    if (!host || refreshing) return;
+    setRefreshing(true);
+    bridge.post({ type: 'refresh' });
+  }
+
+  /**
    * 个股是否参与悬浮条轮播；主机未下发该字段（旧版本数据）时默认勾选。
    * @param {string} secid 个股标识。
    * @returns {boolean} 是否轮播。
@@ -675,6 +710,9 @@
         ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' + all.length + '</span>'
         : '') +
       '<div class="watch-tools">' +
+      '<button class="watch-tool' + (refreshing ? ' busy' : '') + '" id="refreshTool" title="' +
+      (refreshing ? '刷新中…' : '刷新股价') + '"' + (refreshing ? ' disabled' : '') + '>' +
+      icon('refresh') + '</button>' +
       '<button class="watch-tool' + (manageMode || sortMode === 'none' ? '' : ' active') + '" id="sortBtn"' +
       (manageMode ? ' disabled title="管理模式按自选顺序显示"' : ' title="' + sort.title + '"') + '>' +
       icon(sort.icon) + '</button>' +
@@ -2346,6 +2384,12 @@
         return;
       }
 
+      if (event.target.closest('#refreshTool')) {
+        requestRefresh();
+        event.stopPropagation();
+        return;
+      }
+
       if (event.target.closest('#sortBtn')) {
         cycleSort();
         event.stopPropagation();
@@ -2893,6 +2937,8 @@
 
     if (message.type === 'state') {
       const previousWeatherAt = state.weather ? state.weather.updatedAt : null;
+      // 行情更新时间发生变化说明手动刷新已完成：结束刷新中状态
+      if (refreshing && message.updatedAt && message.updatedAt !== state.updatedAt) setRefreshing(false);
       state = {
         weather: message.weather || state.weather,
         quotes: Array.isArray(message.quotes) ? message.quotes : [],

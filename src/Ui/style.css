@@ -559,6 +559,20 @@ body {
 
 .watch-tool:disabled:active { transform: none; }
 
+/* 刷新行情进行中：按钮禁用并保持高亮，图标顺时针旋转 */
+.watch-tool:disabled.busy,
+.watch-tool:disabled.busy:hover {
+  background: #e7f0ff;
+  border-color: rgba(59, 130, 246, 0.35);
+  color: #2563eb;
+}
+
+.watch-tool.busy .ic { animation: tool-spin 0.8s linear infinite; }
+
+@keyframes tool-spin {
+  to { transform: rotate(360deg); }
+}
+
 /* 管理模式标题行的轮播计数（已选 / 总数） */
 .strip-count {
   padding: 2px 8px;
