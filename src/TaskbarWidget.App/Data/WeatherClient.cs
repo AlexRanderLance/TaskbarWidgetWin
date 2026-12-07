@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -12,8 +12,9 @@ namespace TaskbarWidget.App.Data
 {
     public sealed class WeatherClient
     {
-        private const double BeijingLatitude = 39.9042;
-        private const double BeijingLongitude = 116.4074;
+        // 北京的经纬度：天气查询和日出日落计算（SunSchedule）共用
+        internal const double BeijingLatitude = 39.9042;
+        internal const double BeijingLongitude = 116.4074;
 
         private readonly HttpClient _http;
 

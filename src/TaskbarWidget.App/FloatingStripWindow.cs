@@ -5,8 +5,10 @@
 //             松手后吸附任务栏 / 屏幕边缘，并记住位置。
 //             拖动、吸附、位置恢复都按「轮播条所在显示器」计算；
 //             保存的位置不在任何显示器可见范围内时，回到主屏左下角。
+//             提供深色 / 浅色两套配色（浅色对齐面板风格），可在右键菜单中手动切换，
+//             也可以设为跟随日出、日落自动切换（日出后浅色，日落后深色）。
 // 创建日期 : 2026-12-02
-// 修改日期 : 2026-12-04
+// 修改日期 : 2026-12-07
 //------------------------------------------------------------------------------
 
 using System;
@@ -27,7 +29,8 @@ using TaskbarWidget.App.Data;
 namespace TaskbarWidget.App
 {
     /// <summary>
-    /// 悬浮行情轮播条窗口：定时轮播自选股行情，支持拖动、吸附任务栏 / 屏幕边缘，并记住位置。
+    /// 悬浮行情轮播条窗口：定时轮播自选股行情，支持拖动、吸附任务栏 / 屏幕边缘，并记住位置；
+    /// 支持深色 / 浅色两套配色，可通过 ApplyTheme 在运行时手动切换，或跟随日出、日落自动切换。
     /// </summary>
     public sealed class FloatingStripWindow : Window
     {
@@ -39,10 +42,32 @@ namespace TaskbarWidget.App
         private const double NameHeight = 20;
         private const uint MonitorDefaultToNull = 0x00000000;
         private const uint MonitorDefaultToNearest = 0x00000001;
-        private static readonly Brush NameBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));
-        private static readonly Brush UpBrush = new SolidColorBrush(Color.FromRgb(248, 113, 113));
-        private static readonly Brush DownBrush = new SolidColorBrush(Color.FromRgb(74, 222, 128));
-        private static readonly Brush FlatBrush = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+        // 深色风格配色
+        private static readonly StripPalette DarkPalette = new StripPalette
+        {
+            Background = Freeze(Color.FromArgb(238, 24, 30, 42)),
+            Border = Freeze(Color.FromArgb(48, 255, 255, 255)),
+            BorderHover = Freeze(Color.FromArgb(100, 255, 255, 255)),
+            Name = Freeze(Color.FromRgb(203, 213, 225)),
+            Up = Freeze(Color.FromRgb(248, 113, 113)),
+            Down = Freeze(Color.FromRgb(74, 222, 128)),
+            Flat = Freeze(Color.FromRgb(148, 163, 184)),
+            Separator = Freeze(Color.FromArgb(70, 148, 163, 184))
+        };
+
+        // 浅色风格配色：与面板 src/Ui/style.css 的设计令牌一致（行尾注释为对应的变量名）
+        private static readonly StripPalette LightPalette = new StripPalette
+        {
+            Background = CreateLightBackground(),
+            // 卡片边框 rgba(22,34,51,.07)，这里略加深，便于在浅色壁纸上看清轮廓
+            Border = Freeze(Color.FromArgb(26, 22, 34, 51)),
+            BorderHover = Freeze(Color.FromArgb(153, 59, 130, 246)),   // --accent
+            Name = Freeze(Color.FromRgb(0x3B, 0x47, 0x59)),            // --text-2
+            Up = Freeze(Color.FromRgb(0xE1, 0x4B, 0x4B)),              // --up
+            Down = Freeze(Color.FromRgb(0x0F, 0x9D, 0x67)),            // --down
+            Flat = Freeze(Color.FromRgb(0x8A, 0x94, 0xA6)),            // --flat
+            Separator = Freeze(Color.FromArgb(26, 17, 24, 39))         // --line
+        };
 
         private readonly WidgetController _controller;
         private readonly Action _openPanel;
@@ -59,6 +84,7 @@ namespace TaskbarWidget.App
         private readonly TranslateTransform _panelShift = new TranslateTransform();
         private readonly DispatcherTimer _dataTimer;
         private readonly DispatcherTimer _rotateTimer;
+        private readonly DispatcherTimer _sunTimer;
 
         private List<StripQuote> _items = new List<StripQuote>();
         private int _index;
@@ -70,6 +96,10 @@ namespace TaskbarWidget.App
         private bool _dragged;
         private Point _dragStartScreen;
         private Point _windowStart;
+        // 当前是否为深色配色（false 为浅色配色）
+        private bool _dark;
+        // 是否跟随日出、日落自动切换配色
+        private bool _followSun;
 
         public FloatingStripWindow(WidgetController controller, Action openPanel, Action openMenu)
         {
@@ -113,7 +143,6 @@ namespace TaskbarWidget.App
                 FontFamily = new FontFamily("Microsoft YaHei UI"),
                 FontSize = 12,
                 FontWeight = FontWeights.Normal,
-                Foreground = NameBrush,
                 RenderTransform = _nameShift
             };
             _nameHost.Children.Add(_nameText);
@@ -171,11 +200,10 @@ namespace TaskbarWidget.App
                 _quotePanel.Children.Add(separator);
             }
 
+            // 底色、边框颜色随风格变化，由下面的 ApplyTheme 统一设置
             _root = new Border
             {
                 CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(Color.FromArgb(238, 24, 30, 42)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 0, 10, 0),
                 Child = _quotePanel,
@@ -191,16 +219,20 @@ namespace TaskbarWidget.App
                 _openMenu?.Invoke();
                 e.Handled = true;
             };
-            _root.MouseEnter += (_, __) =>
-                _root.BorderBrush = new SolidColorBrush(Color.FromArgb(100, 255, 255, 255));
-            _root.MouseLeave += (_, __) =>
-                _root.BorderBrush = new SolidColorBrush(Color.FromArgb(48, 255, 255, 255));
+            _root.MouseEnter += (_, __) => _root.BorderBrush = Palette.BorderHover;
+            _root.MouseLeave += (_, __) => _root.BorderBrush = Palette.Border;
 
             _dataTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _dataTimer.Tick += (_, __) => RefreshNow();
 
             _rotateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             _rotateTimer.Tick += (_, __) => RotateQuote();
+
+            _sunTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+            _sunTimer.Tick += (_, __) => UpdateSunTheme();
+
+            // 按保存的风格设置配色；跟随日出日落时会启动 _sunTimer，所以要放在它创建之后
+            ApplyTheme(StripSettingsStore.Load());
 
             LoadPosition();
             Loaded += (_, __) =>
@@ -213,8 +245,66 @@ namespace TaskbarWidget.App
             {
                 _dataTimer.Stop();
                 _rotateTimer.Stop();
+                _sunTimer.Stop();
                 SavePosition();
             };
+        }
+
+        /// <summary>
+        /// 当前风格（深色 / 浅色）对应的配色。
+        /// </summary>
+        private StripPalette Palette
+        {
+            get { return _dark ? DarkPalette : LightPalette; }
+        }
+
+        /// <summary>
+        /// 按设置应用悬浮条风格并立即生效：跟随日出日落时按当前时间决定用浅色还是深色，
+        /// 并每分钟自动检查一次；手动选择时停止自动检查。
+        /// </summary>
+        /// <param name="settings">悬浮条设置，使用其中的 Dark（手动选择的风格）和 FollowSun（是否跟随日出日落）。</param>
+        public void ApplyTheme(StripSettings settings)
+        {
+            _followSun = settings.FollowSun;
+            ApplyColors(settings.FollowSun ? !SunSchedule.IsDaytime(DateTime.Now) : settings.Dark);
+
+            if (_followSun)
+            {
+                _sunTimer.Start();
+            }
+            else
+            {
+                _sunTimer.Stop();
+            }
+        }
+
+        /// <summary>
+        /// 跟随日出日落时的定时检查：当前时刻跨过日出或日落，就切换配色。
+        /// </summary>
+        private void UpdateSunTheme()
+        {
+            var dark = !SunSchedule.IsDaytime(DateTime.Now);
+            if (dark != _dark)
+            {
+                ApplyColors(dark);
+            }
+        }
+
+        /// <summary>
+        /// 切换深色 / 浅色配色并立即生效：更新底色、边框、分隔线，再按新配色重绘当前行情。
+        /// </summary>
+        /// <param name="dark">true 为深色配色，false 为浅色配色。</param>
+        private void ApplyColors(bool dark)
+        {
+            _dark = dark;
+            _root.Background = Palette.Background;
+            _root.BorderBrush = Palette.Border;
+            foreach (var separator in _separators)
+            {
+                separator.Fill = Palette.Separator;
+            }
+
+            RenderQuote();
         }
 
         public void RefreshNow()
@@ -246,7 +336,7 @@ namespace TaskbarWidget.App
             {
                 _renderedName = null;
                 _nameText.Text = string.IsNullOrEmpty(_placeholder) ? "暂无自选股" : _placeholder;
-                _nameText.Foreground = FlatBrush;
+                _nameText.Foreground = Palette.Flat;
                 _nameText.Width = NameWidth;
                 _nameText.TextAlignment = TextAlignment.Center;
                 Canvas.SetLeft(_nameText, 0);
@@ -271,10 +361,10 @@ namespace TaskbarWidget.App
 
             var quote = _items[_index % _items.Count];
             var brush = quote.ChangePercent > 0.0001
-                ? UpBrush
-                : quote.ChangePercent < -0.0001 ? DownBrush : FlatBrush;
+                ? Palette.Up
+                : quote.ChangePercent < -0.0001 ? Palette.Down : Palette.Flat;
 
-            _nameText.Foreground = NameBrush;
+            _nameText.Foreground = Palette.Name;
             if (!string.Equals(_renderedName, quote.Name, StringComparison.Ordinal))
             {
                 _renderedName = quote.Name;
@@ -297,7 +387,6 @@ namespace TaskbarWidget.App
             {
                 Width = 1,
                 Height = 12,
-                Fill = new SolidColorBrush(Color.FromArgb(70, 148, 163, 184)),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false
@@ -661,6 +750,48 @@ namespace TaskbarWidget.App
             var handle = new WindowInteropHelper(this).Handle;
             var exStyle = GetWindowLongPtr(handle, -20);
             SetWindowLongPtr(handle, -20, (IntPtr)((long)exStyle | 0x00000080));
+        }
+
+        /// <summary>
+        /// 悬浮轮播条一套风格的全部配色；深色、浅色各有一个静态实例，切换风格时整体替换。
+        /// </summary>
+        private sealed class StripPalette
+        {
+            public Brush Background;
+            public Brush Border;
+            public Brush BorderHover;
+            public Brush Name;
+            public Brush Up;
+            public Brush Down;
+            public Brush Flat;
+            public Brush Separator;
+        }
+
+        /// <summary>
+        /// 创建已冻结的纯色画刷（静态配色共用，冻结后可在任意线程使用）。
+        /// </summary>
+        private static Brush Freeze(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
+
+        /// <summary>
+        /// 浅色风格的底色：面板卡片同款的白到浅蓝渐变（对应 style.css 的 --card-bg）。
+        /// </summary>
+        private static Brush CreateLightBackground()
+        {
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0.3, 1)
+            };
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(246, 0xFF, 0xFF, 0xFF), 0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(246, 0xF9, 0xFB, 0xFF), 0.55));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(246, 0xF5, 0xF8, 0xFD), 1));
+            brush.Freeze();
+            return brush;
         }
 
         [StructLayout(LayoutKind.Sequential)]

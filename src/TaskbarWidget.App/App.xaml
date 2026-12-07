@@ -1,6 +1,112 @@
+﻿<!--
+  文件名   : App.xaml
+  所属项目 : TaskbarWidget.App
+  功能说明 : 应用级资源。目前只包含悬浮轮播条右键菜单的样式
+             （菜单卡片、菜单项、分隔线），配色对齐面板 src/Ui/style.css。
+  备注     : 文件含中文注释，必须保持 UTF-8 BOM 编码。
+-->
 <Application x:Class="TaskbarWidget.App.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
-    <Application.Resources />
+    <Application.Resources>
+
+        <!-- 菜单卡片：白色圆角底 + 面板同款阴影。
+             四周留 12px 给阴影；App.xaml.cs 用相同的负偏移把卡片左上角对齐到鼠标位置。 -->
+        <Style TargetType="{x:Type ContextMenu}">
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="#FF18202C" />
+            <Setter Property="HasDropShadow" Value="False" />
+            <Setter Property="UseLayoutRounding" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ContextMenu}">
+                        <Grid Margin="12">
+                            <Border CornerRadius="12"
+                                    Background="#F9FFFFFF"
+                                    BorderBrush="#12221633"
+                                    BorderThickness="1">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#FF23375A"
+                                                      Direction="270"
+                                                      ShadowDepth="6"
+                                                      BlurRadius="18"
+                                                      Opacity="0.16" />
+                                </Border.Effect>
+                                <ScrollViewer Margin="4"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto"
+                                              Focusable="False">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 菜单项：高 32，悬停时为淡蓝圆角底色；左侧固定一列放勾选标记，保证各项文字左对齐 -->
+        <Style TargetType="{x:Type MenuItem}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type MenuItem}">
+                        <Border x:Name="ItemHost"
+                                Height="32"
+                                Margin="4,0"
+                                CornerRadius="8"
+                                Background="Transparent">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="28" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Path x:Name="CheckMark"
+                                      Data="M1,4.5 L4,7.5 L9,1.5"
+                                      Width="10"
+                                      Height="9"
+                                      Stroke="#FF3B82F6"
+                                      StrokeThickness="1.8"
+                                      StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
+                                <ContentPresenter Grid.Column="1"
+                                                  ContentSource="Header"
+                                                  VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="ItemHost" Property="Background" Value="#143B82F6" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#FF9AA4B5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 分隔线：覆盖系统菜单分隔线使用的资源键，App.xaml.cs 创建分隔线时也会显式套用 -->
+        <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="{x:Type Separator}">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Margin" Value="10,5" />
+            <Setter Property="Background" Value="#14111827" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Separator}">
+                        <Rectangle Fill="{TemplateBinding Background}" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Application.Resources>
 </Application>

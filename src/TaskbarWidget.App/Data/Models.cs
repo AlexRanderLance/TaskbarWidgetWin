@@ -183,8 +183,106 @@ namespace TaskbarWidget.App.Data
     {
         public bool Enabled { get; set; }
         public bool Topmost { get; set; } = true;
+        /// <summary>手动选择时悬浮轮播条是否使用深色风格；默认 false 即浅色风格（与面板一致）。
+        /// FollowSun 为 true 时该项不生效，由日出、日落时间决定。</summary>
+        public bool Dark { get; set; }
+        /// <summary>是否跟随日出、日落自动切换风格（日出后浅色，日落后深色）；默认 false。</summary>
+        public bool FollowSun { get; set; }
         public double Left { get; set; } = -1;
         public double Top { get; set; } = -1;
+    }
+
+    /// <summary>
+    /// 日出、日落时间计算：按北京的经纬度在本地算出某一天的日出、日落时刻，并判断某一时刻是否在白天。
+    /// 全程本地计算，不访问网络。
+    /// </summary>
+    public static class SunSchedule
+    {
+        /// <summary>日出、日落时太阳中心低于地平线的角度（已计入大气折射和太阳视半径）。</summary>
+        private const double ZenithDegrees = 90.8333;
+
+        /// <summary>
+        /// 判断指定时刻是否在白天，即日出之后、日落之前。
+        /// </summary>
+        /// <param name="time">要判断的本地时间。</param>
+        /// <returns>在白天返回 true，否则（夜间）返回 false。</returns>
+        public static bool IsDaytime(DateTime time)
+        {
+            GetSunTimes(time.Date, out var sunrise, out var sunset);
+            return time >= sunrise && time < sunset;
+        }
+
+        /// <summary>
+        /// 计算北京在某一天的日出、日落时刻。
+        /// </summary>
+        /// <param name="date">要计算的日期，只用到年、月、日。</param>
+        /// <param name="sunrise">返回日出时刻（本地时间）。</param>
+        /// <param name="sunset">返回日落时刻（本地时间）。</param>
+        public static void GetSunTimes(DateTime date, out DateTime sunrise, out DateTime sunset)
+        {
+            var longitudeHour = WeatherClient.BeijingLongitude / 15;
+            sunrise = date.AddMinutes(CalcLocalMinutes(date, longitudeHour, true));
+            sunset = date.AddMinutes(CalcLocalMinutes(date, longitudeHour, false));
+        }
+
+        /// <summary>
+        /// 用《Almanac for Computers》的太阳升落公式计算日出（或日落）时刻，精度约 1 分钟。
+        /// </summary>
+        /// <param name="date">要计算的日期。</param>
+        /// <param name="longitudeHour">北京经度换算成的小时数（东经为正）。</param>
+        /// <param name="rising">true 计算日出，false 计算日落。</param>
+        /// <returns>日出（或日落）距当天 0 点的分钟数（本地时间）。</returns>
+        private static double CalcLocalMinutes(DateTime date, double longitudeHour, bool rising)
+        {
+            var latitude = DegreesToRadians(WeatherClient.BeijingLatitude);
+
+            // 以当地时间的 6 点（日出）/ 18 点（日落）为初值，换算成从 1 月 1 日起算的天数
+            var t = date.DayOfYear + ((rising ? 6 : 18) - longitudeHour) / 24;
+
+            // 太阳平近点角和真黄经
+            var meanAnomaly = DegreesToRadians(0.9856 * t - 3.289);
+            var longitude = meanAnomaly +
+                            DegreesToRadians(1.916 * Math.Sin(meanAnomaly)) +
+                            DegreesToRadians(0.020 * Math.Sin(2 * meanAnomaly)) +
+                            DegreesToRadians(282.634);
+
+            // 太阳赤经（弧度）和赤纬；atan2 的结果在 -180°~180° 之间，要换算到 0°~360°
+            var sinLongitude = Math.Sin(longitude);
+            var rightAscension = Math.Atan2(sinLongitude * 0.91764, Math.Cos(longitude));
+            if (rightAscension < 0)
+            {
+                rightAscension += 2 * Math.PI;
+            }
+            var sinDeclination = sinLongitude * 0.39782;
+            var cosDeclination = Math.Sqrt(1 - sinDeclination * sinDeclination);
+
+            // 太阳时角：acos 得到的是下午的时角，日落直接使用，日出用 360° 减去它换算成上午的时角
+            var cosHourAngle = (Math.Cos(DegreesToRadians(ZenithDegrees)) - sinDeclination * Math.Sin(latitude)) /
+                               (cosDeclination * Math.Cos(latitude));
+            var hourAngle = Math.Acos(cosHourAngle);
+            if (rising)
+            {
+                hourAngle = 2 * Math.PI - hourAngle;
+            }
+
+            // 地方平时（小时）= 时角 + 赤经 - 均时差项，再按经度和时区换算成本地时间；
+            // 结果可能是负数（相当于落到了前一天），按 24 小时取模回到当天
+            var hoursPerRadian = 12 / Math.PI;
+            var localHours = (hourAngle + rightAscension) * hoursPerRadian - 0.06571 * t - 6.622 - longitudeHour +
+                             TimeZoneInfo.Local.GetUtcOffset(date).TotalHours;
+            var minutes = localHours * 60 % 1440;
+            return minutes < 0 ? minutes + 1440 : minutes;
+        }
+
+        /// <summary>
+        /// 角度转弧度。
+        /// </summary>
+        /// <param name="degrees">角度值。</param>
+        /// <returns>对应的弧度值。</returns>
+        private static double DegreesToRadians(double degrees)
+        {
+            return degrees * Math.PI / 180;
+        }
     }
 
     public sealed class HourlyWeather
