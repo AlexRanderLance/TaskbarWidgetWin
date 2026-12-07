@@ -514,6 +514,13 @@ namespace TaskbarWidget.App.Data
 
     public sealed class StripSettings
     {
+        /// <summary>轮播切换间隔的默认值（秒），即加入设置功能之前悬浮条使用的固定间隔。</summary>
+        public const int DefaultRotateSeconds = 5;
+        /// <summary>轮播切换间隔允许的最小值（秒）。</summary>
+        public const int MinRotateSeconds = 1;
+        /// <summary>轮播切换间隔允许的最大值（秒）。</summary>
+        public const int MaxRotateSeconds = 3600;
+
         public bool Enabled { get; set; }
         public bool Topmost { get; set; } = true;
         /// <summary>手动选择时悬浮轮播条是否使用深色风格；默认 false 即浅色风格（与面板一致）。
@@ -523,8 +530,26 @@ namespace TaskbarWidget.App.Data
         public bool FollowSun { get; set; }
         /// <summary>参与悬浮条轮播的顶部指数（面板顶部指数列表中勾选了轮播的指数）；为空表示指数都不轮播。</summary>
         public List<string> StripIndices { get; set; } = new List<string>();
+        /// <summary>轮播切换间隔（秒），可在右键菜单的「轮播切换间隔」中修改；默认 5 秒（旧数据文件没有该字段时同样为 5 秒）。</summary>
+        public int RotateSeconds { get; set; } = DefaultRotateSeconds;
         public double Left { get; set; } = -1;
         public double Top { get; set; } = -1;
+
+        /// <summary>
+        /// 把轮播切换间隔限制在允许的范围内：超过最大值时取最大值；
+        /// 小于最小值（数据文件被手改等情况）时退回默认值，避免保存的非法值让悬浮条过快切换。
+        /// </summary>
+        /// <param name="seconds">要规范化的间隔（秒）。</param>
+        /// <returns>允许范围内的间隔（秒）。</returns>
+        public static int NormalizeRotateSeconds(int seconds)
+        {
+            if (seconds < MinRotateSeconds)
+            {
+                return DefaultRotateSeconds;
+            }
+
+            return seconds > MaxRotateSeconds ? MaxRotateSeconds : seconds;
+        }
     }
 
     /// <summary>

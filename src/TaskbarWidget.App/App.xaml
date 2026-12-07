@@ -2,7 +2,7 @@
   文件名   : App.xaml
   所属项目 : TaskbarWidget.App
   功能说明 : 应用级资源。目前只包含托盘图标和悬浮轮播条右键菜单的样式
-             （菜单项、分隔线、风格切换的选项），配色对齐面板 src/Ui/style.css。
+             （菜单项、分隔线、风格切换的选项、轮播切换间隔输入卡片里的按钮），配色对齐面板 src/Ui/style.css。
   备注     : 文件含中文注释，必须保持 UTF-8 BOM 编码。
 -->
 <Application x:Class="TaskbarWidget.App.App"
@@ -34,6 +34,58 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Pill" Property="Background" Value="#1F3B82F6" />
                                 <Setter Property="Foreground" Value="#FF2563EB" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 「轮播切换间隔」输入卡片里的按钮（取消 / 确定）：圆角胶囊，悬停时加深。
+             StripDialogButton 为浅色底；StripDialogPrimaryButton 在它的基础上改为蓝底白字。 -->
+        <Style x:Key="StripDialogButton" TargetType="{x:Type Button}">
+            <Setter Property="Width" Value="64" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="#FF4B5563" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="Pill"
+                                Background="#14223347"
+                                CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="#1F223347" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="StripDialogPrimaryButton"
+               TargetType="{x:Type Button}"
+               BasedOn="{StaticResource StripDialogButton}">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="Pill"
+                                Background="#FF3B82F6"
+                                CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="#FF2563EB" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

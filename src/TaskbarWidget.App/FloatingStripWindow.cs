@@ -1,7 +1,8 @@
 ﻿//------------------------------------------------------------------------------
 // 文件名   : FloatingStripWindow.cs
 // 所属项目 : TaskbarWidget.App
-// 功能说明 : 桌面悬浮行情轮播条窗口。定时轮播自选股行情，支持鼠标拖动，
+// 功能说明 : 桌面悬浮行情轮播条窗口。定时轮播自选股行情（切换间隔取自悬浮条设置，
+//             可在右键菜单中修改），支持鼠标拖动，
 //             松手后吸附任务栏 / 屏幕边缘，并记住位置。
 //             拖动、吸附、位置恢复都按「轮播条所在显示器」计算；
 //             保存的位置不在任何显示器可见范围内时，回到主屏左下角。
@@ -31,7 +32,8 @@ namespace TaskbarWidget.App
 {
     /// <summary>
     /// 悬浮行情轮播条窗口：定时轮播自选股行情，支持拖动、吸附任务栏 / 屏幕边缘，并记住位置；
-    /// 支持深色 / 浅色两套配色，可通过 ApplyTheme 在运行时手动切换，或跟随日出、日落自动切换。
+    /// 支持深色 / 浅色两套配色，可通过 ApplyTheme 在运行时手动切换，或跟随日出、日落自动切换；
+    /// 轮播切换间隔可通过 ApplyRotateInterval 在运行时修改。
     /// </summary>
     public sealed class FloatingStripWindow : Window
     {
@@ -222,14 +224,18 @@ namespace TaskbarWidget.App
             _dataTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _dataTimer.Tick += (_, __) => RefreshNow();
 
-            _rotateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            var settings = StripSettingsStore.Load();
+            _rotateTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(StripSettings.NormalizeRotateSeconds(settings.RotateSeconds))
+            };
             _rotateTimer.Tick += (_, __) => RotateQuote();
 
             _sunTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
             _sunTimer.Tick += (_, __) => UpdateSunTheme();
 
             // 按保存的风格设置配色；跟随日出日落时会启动 _sunTimer，所以要放在它创建之后
-            ApplyTheme(StripSettingsStore.Load());
+            ApplyTheme(settings);
 
             LoadPosition();
             Loaded += (_, __) =>
@@ -305,6 +311,15 @@ namespace TaskbarWidget.App
             _sparkUp.Stroke = Palette.Up;
             _sparkDown.Stroke = Palette.Down;
             RenderQuote();
+        }
+
+        /// <summary>
+        /// 修改轮播切换间隔并立即生效：更新轮播定时器的周期，定时器从现在起按新的间隔重新计时。
+        /// </summary>
+        /// <param name="seconds">新的切换间隔（秒）；超出允许范围时按 StripSettings.NormalizeRotateSeconds 处理。</param>
+        public void ApplyRotateInterval(int seconds)
+        {
+            _rotateTimer.Interval = TimeSpan.FromSeconds(StripSettings.NormalizeRotateSeconds(seconds));
         }
 
         public void RefreshNow()
