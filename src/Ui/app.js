@@ -3,13 +3,16 @@
 // 所属项目 : TaskbarWidget（面板前端 src/Ui）
 // 功能说明 : 面板单页应用脚本。负责「股票 / 天气 / 剪贴板」三个页签与个股详情的渲染和
 //             交互（点击复制、删除、搜索过滤、内联二次确认、涨幅排序、手动刷新行情、
-//             轮播多选、自选股拖拽排序），并通过 WebView2 消息桥与主机
+//             轮播多选（自选股与顶部 8 个指数）、自选股拖拽排序），并通过 WebView2 消息桥与主机
 //             WidgetController 通信。
 //             运行模式：
 //               host —— WebView2 面板：window.chrome.webview 收发消息，功能完整
 //               web  —— 浏览器独立视图：仅股票，通过 /api/* 轮询
 //               demo —— 直接打开 index.html：内置演示数据，仅用于预览
-// 备注     : * 分时图的十字线气泡显示时间、价格与涨幅（相对昨收）
+// 备注     : * 走势曲线（迷你走势、分时图）以昨收价（0%）为分界线：分界线以上为红色，以下为绿色
+//             * 检索支持指数；已显示在顶部指数列表中的 8 个指数不能加入自选股，
+//               但可以在管理模式里勾选加入悬浮条轮播
+//             * 分时图的十字线气泡显示时间、价格与涨幅（相对昨收）
 //             * 剪贴板的「表格」记录（Excel 等复制的单元格区域）在列表里按行列预览
 //------------------------------------------------------------------------------
 
@@ -83,7 +86,8 @@
     quotes: [],
     sparks: {},
     watchlist: [],
-    marketOpen: false,
+    stripIndices: [], // 参与悬浮条轮播的顶部指数标识（由主机下发）
+    markets: [], // 三地市场开盘状态：[{ key, name, phase, label }]
     updatedAt: null
   };
   let view = 'home';
@@ -91,6 +95,7 @@
   let detailSecid = null;
   let detailPeriod = 'day';
   let lastDetail = null;
+  let detailStatus = null; // 分时数据的请求状态：{ secid, text }，只在图表尚无数据时作为占位提示显示
   let lastKline = null;
   let tab = 'stock';
   let animateNext = false;
@@ -205,15 +210,53 @@
     return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   }
 
-  function sessionLabel() {
-    const now = new Date();
-    const day = now.getDay();
-    const minutes = now.getHours() * 60 + now.getMinutes();
-    if (day === 0 || day === 6) return '周末休市';
-    if (minutes >= 570 && minutes <= 690) return '交易中';
-    if (minutes > 690 && minutes < 780) return '午间休市';
-    if (minutes >= 780 && minutes <= 900) return '交易中';
-    return '已收盘';
+  /**
+   * 取得标的所属市场的标识。
+   * @param {string} secid 标的代码。
+   * @returns {string} cn（A股）/ hk（港股）/ us（美股）。
+   */
+  function marketKey(secid) {
+    const id = secid || '';
+    return id.startsWith('hk.') ? 'hk' : id.startsWith('us.') ? 'us' : 'cn';
+  }
+
+  /**
+   * 取得标的所属市场的开盘状态。
+   * @param {string} secid 标的代码。
+   * @returns {object|null} 市场状态 { key, name, phase, label }；没有状态数据时返回 null。
+   */
+  function marketOf(secid) {
+    const key = marketKey(secid);
+    return state.markets.find(market => market.key === key) || null;
+  }
+
+  /**
+   * 判断标的所属市场是否处于正式交易时段（用于标注行情是否为实时）。
+   * @param {string} secid 标的代码。
+   * @returns {boolean} 正式交易中为 true。
+   */
+  function isRegularOpen(secid) {
+    const market = marketOf(secid);
+    return !!market && market.phase === 'open';
+  }
+
+  /**
+   * 生成市场状态胶囊：绿色 = 正式交易中，黄色 = 竞价或盘前盘后交易，红色 = 闭市。
+   * @param {object} market 市场状态：{ key, name, phase, label }。
+   * @returns {string} 胶囊的 HTML 字符串。
+   */
+  function marketChip(market) {
+    return '<span class="mkt ' + esc(market.phase) + '">' +
+      '<i></i>' + esc(market.name) + ' ' + esc(market.label) + '</span>';
+  }
+
+  /**
+   * 生成三地市场（A股 / 港股 / 美股）状态栏；主机尚未推送市场状态时返回空串。
+   * @returns {string} 状态栏的 HTML 字符串。
+   */
+  function marketBarHtml() {
+    if (!state.markets.length) return '';
+    return '<div class="market-bar">' + state.markets.map(marketChip).join('') + '</div>';
   }
 
   function showToast(text) {
@@ -378,6 +421,83 @@
     return quote && quote.price > 0 ? pctText(quote.changePercent) : '--';
   }
 
+  /**
+   * 把走势折线按分界线（昨收价，即 0%）拆成上下两部分的 SVG 路径：分界线以上为 up（红色），
+   * 分界线以下为 down（绿色）。跨过分界线的一段在交点处拆开，交点同时作为两段的端点，曲线保持连续。
+   * @param {Array<number>} values 走势数值，依次对应各个点。
+   * @param {number} base 分界线对应的数值（昨收价）。
+   * @param {Function} x 取第 index 个点横坐标的函数。
+   * @param {Function} y 取某个数值对应纵坐标的函数。
+   * @returns {object} { up, down, upArea, downArea }：分界线上下两侧的折线路径，
+   *   以及折线与分界线之间区域的填充路径（用于渐变底色）。
+   */
+  function splitLinePaths(values, base, x, y) {
+    const baseline = y(base);
+    const lines = { up: [], down: [] };
+
+    // 把一段线接到同侧上一段的末尾；与上一段不相连时另起一段
+    function append(side, from, to) {
+      const group = lines[side];
+      const last = group[group.length - 1];
+      if (last && Math.abs(last[last.length - 1][0] - from[0]) < 0.01 &&
+          Math.abs(last[last.length - 1][1] - from[1]) < 0.01) {
+        last.push(to);
+      } else {
+        group.push([from, to]);
+      }
+    }
+
+    for (let i = 1; i < values.length; i++) {
+      const from = [x(i - 1), y(values[i - 1])];
+      const to = [x(i), y(values[i])];
+      const fromUp = values[i - 1] >= base;
+      const toUp = values[i] >= base;
+      if (fromUp === toUp) {
+        append(fromUp ? 'up' : 'down', from, to);
+        continue;
+      }
+
+      // 这一段跨过分界线：求它与分界线的交点
+      const ratio = (base - values[i - 1]) / (values[i] - values[i - 1]);
+      const cross = [from[0] + (to[0] - from[0]) * ratio, baseline];
+      append(fromUp ? 'up' : 'down', from, cross);
+      append(fromUp ? 'down' : 'up', cross, to);
+    }
+
+    const toLine = line => line
+      .map((point, index) => (index ? 'L' : 'M') + point[0].toFixed(1) + ' ' + point[1].toFixed(1))
+      .join(' ');
+    const toArea = line => {
+      const start = line[0];
+      const end = line[line.length - 1];
+      const edge = ' ' + baseline.toFixed(1);
+      return 'M' + start[0].toFixed(1) + edge + ' ' + toLine(line) +
+        ' L' + end[0].toFixed(1) + edge + ' Z';
+    };
+
+    return {
+      up: lines.up.map(toLine).join(' '),
+      down: lines.down.map(toLine).join(' '),
+      upArea: lines.up.map(toArea).join(' '),
+      downArea: lines.down.map(toArea).join(' ')
+    };
+  }
+
+  /**
+   * 生成红、绿两个纵向渐变的定义：红色渐变自上而下变淡，绿色渐变自下而上变淡，
+   * 分别作为分界线上方、下方区域的底色。
+   * @param {string} id 渐变 id 的前缀。
+   * @returns {string} <defs> 内容的 HTML 片段。
+   */
+  function splitGradientDefs(id) {
+    return '<linearGradient id="' + id + 'u" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="#e14b4b" stop-opacity=".26"/>' +
+      '<stop offset="1" stop-color="#e14b4b" stop-opacity="0"/></linearGradient>' +
+      '<linearGradient id="' + id + 'd" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="#0f9d67" stop-opacity="0"/>' +
+      '<stop offset="1" stop-color="#0f9d67" stop-opacity=".26"/></linearGradient>';
+  }
+
   function sparkSvg(spark) {
     const empty = '<svg class="spark" viewBox="0 0 160 40" preserveAspectRatio="none">' +
       '<line x1="0" y1="20" x2="160" y2="20" stroke="rgba(17,24,39,.14)" stroke-dasharray="3 4"/></svg>';
@@ -395,29 +515,43 @@
     const pad = 2;
     const x = index => pad + index * (width - pad * 2) / (points.length - 1);
     const y = value => pad + (height - pad * 2) * (1 - (value - min) / range);
-    const line = points.map((value, index) => (index ? 'L' : 'M') + x(index).toFixed(1) + ' ' + y(value).toFixed(1)).join(' ');
-    const area = line + ' L ' + (width - pad) + ' ' + (height - pad) + ' L ' + pad + ' ' + (height - pad) + ' Z';
-    const up = points[points.length - 1] >= base;
-    const color = up ? '#e14b4b' : '#0f9d67';
+    // 以昨收价（0%）为分界线：分界线以上红色，以下绿色
+    const parts = splitLinePaths(points, base, x, y);
     const gradientId = 'sp' + Math.random().toString(36).slice(2, 8);
 
     return '<svg class="spark" viewBox="0 0 160 40" preserveAspectRatio="none">' +
-      '<defs><linearGradient id="' + gradientId + '" x1="0" y1="0" x2="0" y2="1">' +
-      '<stop offset="0" stop-color="' + color + '" stop-opacity=".28"/>' +
-      '<stop offset="1" stop-color="' + color + '" stop-opacity="0"/>' +
-      '</linearGradient></defs>' +
+      '<defs>' + splitGradientDefs(gradientId) + '</defs>' +
       '<line x1="0" y1="' + y(base).toFixed(1) + '" x2="160" y2="' + y(base).toFixed(1) +
       '" stroke="rgba(17,24,39,.12)" stroke-dasharray="3 4"/>' +
-      '<path d="' + area + '" fill="url(#' + gradientId + ')"/>' +
-      '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + parts.upArea + '" fill="url(#' + gradientId + 'u)"/>' +
+      '<path d="' + parts.downArea + '" fill="url(#' + gradientId + 'd)"/>' +
+      '<path d="' + parts.down + '" fill="none" stroke="#0f9d67" stroke-width="1.6" ' +
+      'stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + parts.up + '" fill="none" stroke="#e14b4b" stroke-width="1.6" ' +
+      'stroke-linejoin="round" stroke-linecap="round"/>' +
       '</svg>';
   }
 
   // ---------------------------------------------------------------- home
 
+  /**
+   * 生成一个顶部指数的卡片；管理模式下名称前带有悬浮条轮播多选框，已勾选轮播的卡片高亮。
+   * @param {object} index 指数行情。
+   * @returns {string} 卡片的 HTML 字符串。
+   */
   function indexChip(index) {
-    return '<div class="chip" data-secid="' + esc(index.secid) + '">' +
-      '<span class="nm">' + esc(index.name) + '</span>' +
+    const name = '<span class="nm">' + esc(index.name) + '</span>';
+    if (!manageMode) {
+      return '<div class="chip" data-secid="' + esc(index.secid) + '">' + name +
+        '<span class="px ' + trendClass(index.changePercent) + '">' + priceText(index) + '</span>' +
+        '<span class="pc ' + trendClass(index.changePercent) + '">' + pctFor(index) + '</span>' +
+        '</div>';
+    }
+
+    const on = isStripSelected(index.secid);
+    return '<div class="chip selectable' + (on ? ' in-strip' : '') + '" data-secid="' +
+      esc(index.secid) + '">' +
+      '<span class="chip-head">' + stripCheckHtml(index.secid) + name + '</span>' +
       '<span class="px ' + trendClass(index.changePercent) + '">' + priceText(index) + '</span>' +
       '<span class="pc ' + trendClass(index.changePercent) + '">' + pctFor(index) + '</span>' +
       '</div>';
@@ -563,27 +697,48 @@
   }
 
   /**
-   * 个股是否参与悬浮条轮播；主机未下发该字段（旧版本数据）时默认勾选。
-   * @param {string} secid 个股标识。
+   * 个股或顶部指数是否参与悬浮条轮播；主机未下发个股的勾选字段（旧版本数据）时默认勾选。
+   * @param {string} secid 个股或顶部指数的标识。
    * @returns {boolean} 是否轮播。
    */
   function isStripSelected(secid) {
+    // 顶部指数不在自选列表里，是否轮播由主机下发的勾选列表决定
+    if (INDEX_ORDER.indexOf(secid) >= 0) return state.stripIndices.indexOf(secid) >= 0;
     const item = state.watchlist.find(entry => watchSecid(entry) === secid);
     return !item || item.showInStrip !== false;
   }
 
   /**
-   * 更新本地自选列表里的轮播勾选状态，行情推送重绘时勾选保持一致。
-   * @param {string} secid 个股标识。
+   * 更新本地的轮播勾选状态（自选列表里的个股 / 顶部指数勾选列表），行情推送重绘时勾选保持一致。
+   * @param {string} secid 个股或顶部指数的标识。
    * @param {boolean} selected 是否轮播。
    */
   function applyStripSelected(secid, selected) {
+    if (INDEX_ORDER.indexOf(secid) >= 0) {
+      const at = state.stripIndices.indexOf(secid);
+      if (selected && at < 0) state.stripIndices.push(secid);
+      else if (!selected && at >= 0) state.stripIndices.splice(at, 1);
+      return;
+    }
+
     const item = state.watchlist.find(entry => watchSecid(entry) === secid);
     if (item) item.showInStrip = selected;
   }
 
   /**
-   * 勾选 / 取消一个个股的悬浮条轮播：先更新本地状态并重绘（轮播计数同步变化），再通知主机保存。
+   * 生成悬浮条轮播多选框的 HTML（管理模式的个股行首与顶部指数卡片共用）。
+   * @param {string} secid 个股或顶部指数的标识。
+   * @returns {string} 多选框的 HTML 字符串。
+   */
+  function stripCheckHtml(secid) {
+    const on = isStripSelected(secid);
+    return '<button type="button" class="strip-check' + (on ? ' on' : '') +
+      '" data-secid="' + esc(secid) + '" role="checkbox" aria-checked="' + on + '" title="' +
+      (on ? '正在悬浮条轮播，点击取消' : '未参与悬浮条轮播，点击勾选') + '">' + icon('check') + '</button>';
+  }
+
+  /**
+   * 勾选 / 取消一个个股或顶部指数的悬浮条轮播：先更新本地状态并重绘（轮播计数同步变化），再通知主机保存。
    * @param {Element} box 被点击的多选框。
    */
   function toggleStrip(box) {
@@ -595,11 +750,12 @@
   }
 
   /**
-   * 全部加入 / 移出悬浮条轮播。
+   * 全部加入 / 移出悬浮条轮播（自选股与顶部 8 个指数）。
    * @param {boolean} selected true 为全选，false 为全不选。
    */
   function setStripAll(selected) {
     state.watchlist.forEach(item => { item.showInStrip = selected; });
+    state.stripIndices = selected ? INDEX_ORDER.slice() : [];
     if (host) bridge.post({ type: 'setStripAll', selected });
     renderHome();
   }
@@ -634,14 +790,16 @@
 
   /**
    * 渲染「股票」页：标题与工具按钮、8 个指数、自选股列表，以及可展开的添加面板。
-   *             开启涨幅排序时列表按涨跌幅显示；管理模式下行首显示轮播多选框并恢复自选顺序。
+   *             开启涨幅排序时列表按涨跌幅显示；管理模式下自选股行首与顶部指数卡片显示轮播多选框并恢复自选顺序。
    */
   function renderStockTab() {
     const all = getStocks();
     const stocks = stocksForView(all);
     const chips = indexChipsHtml();
     const sort = sortState();
-    const stripCount = all.filter(quote => isStripSelected(quote.secid)).length;
+    // 轮播计数包含自选股与顶部 8 个指数中勾选了轮播的
+    const stripCount = all.filter(quote => isStripSelected(quote.secid)).length +
+      INDEX_ORDER.filter(secid => isStripSelected(secid)).length;
 
     const rows = stocks.map(quote => {
       const actions = manageMode
@@ -656,10 +814,7 @@
       let spark = '<div class="spark-wrap">' + sparkSvg(state.sparks[quote.secid]) + '</div>';
       if (manageMode) {
         // 管理模式：行首为轮播多选框，隐藏迷你走势为名称和操作按钮让位
-        const on = isStripSelected(quote.secid);
-        head = '<button type="button" class="strip-check' + (on ? ' on' : '') +
-          '" data-secid="' + esc(quote.secid) + '" role="checkbox" aria-checked="' + on + '" title="' +
-          (on ? '正在悬浮条轮播，点击取消' : '未参与悬浮条轮播，点击勾选') + '">' + icon('check') + '</button>';
+        head = stripCheckHtml(quote.secid);
         spark = '';
       }
 
@@ -679,7 +834,7 @@
         '<span class="foot-label">悬浮条</span>' +
         '<button type="button" class="foot-btn" id="stripAllBtn" title="全部加入悬浮条轮播">全选</button>' +
         '<button type="button" class="foot-btn" id="stripNoneBtn" title="全部移出悬浮条轮播">全不选</button></div>';
-      footRight = '<span>拖动排序 · ↑↓ 移动 · × 删除</span>';
+      footRight = '<span>勾选轮播 · 拖动排序 · ↑↓ 移动 · × 删除</span>';
     } else if (sort.label) {
       footRight = '<span>共 ' + stocks.length + ' 只 · ' + sort.label + '</span>';
     } else {
@@ -693,7 +848,7 @@
       '<div class="watch-add-head"><span>添加自选股</span>' +
       '<button class="watch-tool" id="addClose" title="关闭">×</button></div>' +
       '<div class="search-box open"><input class="search-input" id="searchInput" maxlength="24" ' +
-      'placeholder="代码 / 名称，支持 A股、ETF、港股、美股" value="' + esc(searchQuery) + '"></div>' +
+      'placeholder="代码 / 名称，支持 A股、ETF、指数、港股、美股" value="' + esc(searchQuery) + '"></div>' +
       '<div class="search-results' + (searchOpen && searchQuery ? ' open' : '') + '">' +
       searchResultsHtml() + '</div>' +
       '</div>';
@@ -705,9 +860,9 @@
       '<div class="watch-inner">' +
       '<div class="watch-head">' +
       '<div class="watch-title">自选股' +
-      '<span class="session' + (state.marketOpen ? ' live' : '') + '">' + sessionLabel() + '</span>' +
       (manageMode
-        ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' + all.length + '</span>'
+        ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' +
+          (all.length + INDEX_ORDER.length) + '</span>'
         : '') +
       '<div class="watch-tools">' +
       '<button class="watch-tool' + (refreshing ? ' busy' : '') + '" id="refreshTool" title="' +
@@ -721,6 +876,7 @@
       (manageMode ? '完成管理' : '管理自选股') + '">' + icon(manageMode ? 'check' : 'menu') + '</button>' +
       '<button class="watch-tool" id="webBtn" title="在浏览器中打开">' + icon('external') + '</button>' +
       '</div></div>' +
+      marketBarHtml() +
       '<div class="indices" id="indexStrip">' + chips + '</div>' +
       '</div>' +
       '<div class="stock-rows">' + (stocks.length ? rows : empty) + '</div>' +
@@ -1493,7 +1649,7 @@
       '<div class="view-head">' +
       '<button class="back-btn" id="backBtn">‹</button>' +
       '<div><div class="view-title">自选股</div>' +
-      '<div class="view-sub">共 ' + stocks.length + ' 只 · 支持 A股 / ETF / 港股 / 美股</div></div>' +
+      '<div class="view-sub">共 ' + stocks.length + ' 只 · 支持 A股 / ETF / 指数 / 港股 / 美股</div></div>' +
       '<div class="view-actions">' +
       '<button class="icon-btn" id="webBtn" title="在浏览器中打开">⤢</button>' +
       '<button class="icon-btn" id="addBtn">＋ 添加</button>' +
@@ -1501,7 +1657,7 @@
       '</div></div>' +
       '<div class="search-box' + (searchOpen ? ' open' : '') + '">' +
       '<input class="search-input" id="searchInput" maxlength="24" ' +
-      'placeholder="输入代码 / 名称搜索，回车添加 6 位代码" value="' + esc(searchQuery) + '">' +
+      'placeholder="输入代码 / 名称搜索，支持指数；回车添加 6 位代码" value="' + esc(searchQuery) + '">' +
       '</div>' +
       '<div class="search-results' + (searchOpen && searchQuery ? ' open' : '') + '">' + resultsHtml + '</div>' +
       '<div class="list">' +
@@ -1544,8 +1700,8 @@
         return;
       }
 
-      if (searchResults.length > 0) {
-        addFromResult(0);
+      if (firstAddable() >= 0) {
+        addFromResult(firstAddable());
         return;
       }
 
@@ -1576,6 +1732,24 @@
     return typeName;
   }
 
+  /**
+   * 取得第一个可以加入自选的检索结果的序号（已显示在顶部指数列表中的指数不可添加）。
+   * @returns {number} 结果序号；没有可添加的结果时返回 -1。
+   */
+  function firstAddable() {
+    return searchResults.findIndex(item => !item.inTopIndexList);
+  }
+
+  /**
+   * 检索结果行的类型文字：指数显示为「指数」，已显示在顶部指数列表中的指数显示为「已在顶部指数列表中」。
+   * @param {object} item 检索结果。
+   * @returns {string} 类型文字。
+   */
+  function searchTagText(item) {
+    if (item.inTopIndexList) return '已在顶部指数列表中';
+    return searchTypeLabel(item.typeName);
+  }
+
   function searchResultsHtml() {
     if (!searchOpen || !searchQuery) return '';
     if (!searchResults.length) {
@@ -1583,10 +1757,10 @@
     }
 
     return searchResults.map((item, index) =>
-      '<div class="sr-row" data-idx="' + index + '">' +
+      '<div class="sr-row' + (item.inTopIndexList ? ' locked' : '') + '" data-idx="' + index + '">' +
       '<span>' + esc(item.name) + '</span>' +
       '<span class="code">' + esc(marketLabel(item.market) + item.code) + '</span>' +
-      '<span class="type">' + esc(searchTypeLabel(item.typeName)) + '</span>' +
+      '<span class="type">' + esc(searchTagText(item)) + '</span>' +
       '</div>'
     ).join('');
   }
@@ -1630,15 +1804,20 @@
     else if (view === 'watchlist') renderWatchlist();
   }
 
+  /**
+   * 把一条检索结果加入自选股；已显示在顶部指数列表中的指数不能加入自选股。
+   * @param {number} index 检索结果的序号。
+   */
   function addFromResult(index) {
     const item = searchResults[index];
-    if (!item) return;
+    if (!item || item.inTopIndexList) return;
     bridge.post({
       type: 'addStock',
       code: item.code,
       market: item.market,
       name: item.name,
-      eastSecid: item.eastSecid || ''
+      eastSecid: item.eastSecid || '',
+      isIndex: !!item.isIndex
     });
     closeAddPanel();
   }
@@ -1707,10 +1886,18 @@
 
     const chart = document.getElementById('dChart');
     if (chart) {
-      chart.innerHTML = '<div class="chart-empty">' + periodLabel(period) + '加载中…</div>';
+      chart.innerHTML = '<div class="chart-empty">' + chartPlaceholder(periodLabel(period)) + '</div>';
     }
 
     bridge.post({ type: 'loadKline', secid: detailSecid, period });
+  }
+
+  /** 图表尚未拿到数据时显示的占位文字：分时图有当前标的的请求状态时显示该状态，否则显示「加载中」 */
+  function chartPlaceholder(label) {
+    if (detailPeriod === 'minute' && detailStatus && detailStatus.secid === detailSecid && detailStatus.text) {
+      return detailStatus.text;
+    }
+    return label + '加载中…';
   }
 
   function detailName(quote) {
@@ -1740,9 +1927,10 @@
       points = points.slice(-viewCount);
     }
 
-    const values = points.map(point => Number(point.price)).filter(Number.isFinite);
+    points = points.filter(point => Number.isFinite(Number(point.price)));
+    const values = points.map(point => Number(point.price));
     if (values.length < 2) {
-      return '<div class="chart-empty">分钟线加载中…</div>';
+      return '<div class="chart-empty">' + chartPlaceholder('分钟线') + '</div>';
     }
 
     const padLeft = 6;
@@ -1765,14 +1953,8 @@
 
     const x = index => padLeft + index * (width - padLeft - padRight) / (points.length - 1);
     const y = value => padTop + (height - padTop - padBottom) * (1 - (value - min) / (max - min));
-    const line = points.map((point, index) =>
-      (index ? 'L' : 'M') + x(index).toFixed(1) + ' ' + y(point.price).toFixed(1)
-    ).join(' ');
-    const area = line + ' L ' + x(points.length - 1).toFixed(1) + ' ' + (height - padBottom) +
-      ' L ' + padLeft + ' ' + (height - padBottom) + ' Z';
-
-    const up = values[values.length - 1] >= base;
-    const color = up ? '#e14b4b' : '#0f9d67';
+    // 以昨收价（0%）为分界线：分界线以上红色，以下绿色
+    const parts = splitLinePaths(values, base, x, y);
     const gradientId = 'dc' + Math.random().toString(36).slice(2, 8);
 
     const grid = [0, 1, 2, 3].map(index => {
@@ -1788,16 +1970,16 @@
     }).join('');
 
     return '<svg viewBox="0 0 ' + width + ' ' + height + '">' +
-      '<defs><linearGradient id="' + gradientId + '" x1="0" y1="0" x2="0" y2="1">' +
-      '<stop offset="0" stop-color="' + color + '" stop-opacity=".26"/>' +
-      '<stop offset="1" stop-color="' + color + '" stop-opacity="0"/>' +
-      '</linearGradient></defs>' +
+      '<defs>' + splitGradientDefs(gradientId) + '</defs>' +
       grid +
       '<line x1="' + padLeft + '" y1="' + y(base).toFixed(1) + '" x2="' + (width - padRight) +
       '" y2="' + y(base).toFixed(1) + '" stroke="rgba(17,24,39,.28)" stroke-dasharray="4 5"/>' +
-      '<path d="' + area + '" fill="url(#' + gradientId + ')"/>' +
-      '<path d="' + line + '" fill="none" stroke="' + color +
-      '" stroke-width="' + minuteStroke + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + parts.upArea + '" fill="url(#' + gradientId + 'u)"/>' +
+      '<path d="' + parts.downArea + '" fill="url(#' + gradientId + 'd)"/>' +
+      '<path d="' + parts.down + '" fill="none" stroke="#0f9d67" stroke-width="' + minuteStroke +
+      '" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + parts.up + '" fill="none" stroke="#e14b4b" stroke-width="' + minuteStroke +
+      '" stroke-linejoin="round" stroke-linecap="round"/>' +
       labels +
       '<text x="' + padLeft + '" y="' + (height - 5) + '" fill="#7c8698" font-size="10">' +
       esc(points[0].time || '') + '</text>' +
@@ -1948,7 +2130,7 @@
     if (!chart) return;
 
     if (!chartPoints.length) {
-      chart.innerHTML = '<div class="chart-empty">' + periodLabel(detailPeriod) + '加载中…</div>';
+      chart.innerHTML = '<div class="chart-empty">' + chartPlaceholder(periodLabel(detailPeriod)) + '</div>';
       return;
     }
 
@@ -2109,6 +2291,8 @@
       ? fmtSigned(quote.change) + '　' + pctText(quote.changePercent)
       : '--';
     const cssClass = quote ? trendClass(quote.changePercent) : 'flat';
+    // 详情页右上角显示该标的所属市场（A股 / 港股 / 美股）的开盘状态
+    const detailMarket = marketOf(detailSecid);
 
     app.innerHTML =
       '<section class="card view-card">' +
@@ -2116,8 +2300,7 @@
       '<button class="back-btn" id="backBtn">‹</button>' +
       '<div><div class="view-title" id="dName">' + esc(name) + '</div>' +
       '<div class="view-sub" id="dSub">' + esc(codeText(quote)) + '</div></div>' +
-      '<div class="view-actions"><span class="badge' + (state.marketOpen ? ' live' : '') + '">' +
-      sessionLabel() + '</span></div>' +
+      '<div class="view-actions">' + (detailMarket ? marketChip(detailMarket) : '') + '</div>' +
       '</div>' +
       '<div class="detail-body">' +
       '<div class="detail-price-row">' +
@@ -2128,7 +2311,7 @@
       periodTabs() +
       maLegendHtml() +
       '<div class="detail-chart" id="dChart"><div class="chart-empty">' +
-      periodLabel(detailPeriod) + '加载中…</div></div>' +
+      chartPlaceholder(periodLabel(detailPeriod)) + '</div></div>' +
       '<div class="detail-stats" id="dStats">' + detailStats(quote) + '</div>' +
       '</div></section>';
     syncTabbar();
@@ -2198,7 +2381,7 @@
 
     const metaElement = document.getElementById('dMeta');
     if (metaElement) {
-      metaElement.textContent = (state.marketOpen ? '实时 · ' : '') + '更新 ' + timeText(data.updatedAt);
+      metaElement.textContent = (isRegularOpen(data.secid) ? '实时 · ' : '') + '更新 ' + timeText(data.updatedAt);
     }
 
     const wasMinute = chartKind === 'minute' && chartPoints.length > 0;
@@ -2461,7 +2644,8 @@
       const chip = event.target.closest('.chip[data-secid]');
       if (chip) {
         event.stopPropagation();
-        openDetail(chip.dataset.secid);
+        // 管理模式下指数卡片只用于勾选轮播，不打开分时详情（与自选股行一致）
+        if (!manageMode) openDetail(chip.dataset.secid);
         return;
       }
 
@@ -2944,7 +3128,8 @@
         quotes: Array.isArray(message.quotes) ? message.quotes : [],
         sparks: message.sparks || {},
         watchlist: Array.isArray(message.watchlist) ? message.watchlist : [],
-        marketOpen: !!message.marketOpen,
+        stripIndices: Array.isArray(message.stripIndices) ? message.stripIndices : [],
+        markets: Array.isArray(message.markets) ? message.markets : state.markets,
         updatedAt: message.updatedAt || state.updatedAt
       };
 
@@ -2990,8 +3175,19 @@
       return;
     }
 
+    if (message.type === 'detailStatus') {
+      if (message.secid !== detailSecid || detailPeriod !== 'minute') return;
+      detailStatus = message.text ? { secid: message.secid, text: message.text } : null;
+      // 图表还没有数据时，把现有的占位提示换成最新的请求状态；已有数据时保留原图表不动
+      const chart = document.getElementById('dChart');
+      const empty = chart ? chart.querySelector('.chart-empty') : null;
+      if (empty) empty.textContent = chartPlaceholder(periodLabel(detailPeriod));
+      return;
+    }
+
     if (message.type === 'detail') {
       if (message.secid !== detailSecid || detailPeriod !== 'minute') return;
+      detailStatus = null;
       lastDetail = message;
       updateDetailLive();
       return;
@@ -3219,6 +3415,7 @@
         'hk.00700': makeSpark(412, 1.18),
         'us.NVDA': makeSpark(182.30, 2.76)
       },
+      stripIndices: [],
       watchlist: [
         { code: '600519', market: 1, name: '贵州茅台' },
         { code: '300750', market: 0, name: '宁德时代' },
@@ -3233,7 +3430,11 @@
         { code: '00700', market: 2, name: '腾讯控股' },
         { code: 'NVDA', market: 3, name: '英伟达' }
       ],
-      marketOpen: true,
+      markets: [
+        { key: 'cn', name: 'A股', phase: 'open', label: '交易中' },
+        { key: 'hk', name: '港股', phase: 'extended', label: '收盘竞价' },
+        { key: 'us', name: '美股', phase: 'closed', label: '已收盘' }
+      ],
       updatedAt: new Date().toISOString()
     };
 

@@ -472,36 +472,50 @@ body {
   white-space: nowrap;
 }
 
-/* 交易时段胶囊：带状态圆点，开市时为绿色 */
-.session {
+/* 三地市场状态栏：A股 / 港股 / 美股各占一列 */
+.market-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+/* 市场状态胶囊：带状态圆点。绿色 = 正式交易中，黄色 = 竞价或盘前盘后交易，红色 = 闭市 */
+.mkt {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 2px 6px;
   border-radius: 999px;
-  border: 1px solid rgba(17, 24, 39, 0.06);
-  background: var(--surface-2);
-  color: var(--muted);
+  border: 1px solid rgba(225, 29, 72, 0.2);
+  background: rgba(225, 29, 72, 0.06);
+  color: #d13438;
   font-size: 10px;
   font-weight: 400;
   line-height: 14px;
+  white-space: nowrap;
 }
 
-.session::before {
-  content: "";
+.mkt i {
+  flex: none;
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--flat);
+  background: currentColor;
 }
 
-.session.live {
+.mkt.open {
   color: #0b7f53;
   border-color: rgba(15, 157, 103, 0.22);
   background: rgba(15, 157, 103, 0.08);
 }
 
-.session.live::before { background: #0f9d67; }
+.mkt.extended {
+  color: #96600a;
+  border-color: rgba(202, 138, 4, 0.32);
+  background: rgba(250, 204, 21, 0.16);
+}
 
 .web-open {
   margin-left: auto;
@@ -698,6 +712,25 @@ body {
 .strip-check.on { background: var(--accent); border-color: var(--accent); }
 .strip-check.on .ic { opacity: 1; }
 .strip-check:active { transform: scale(0.9); }
+
+/* 管理模式下的顶部指数卡片：首行为「轮播多选框 + 名称」，勾选（参与悬浮条轮播）的卡片用主题色描边 */
+.chip .chip-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.chip .chip-head .nm { width: auto; }
+.chip .strip-check { width: 15px; height: 15px; border-radius: 5px; }
+.chip .strip-check .ic { width: 10px; height: 10px; }
+
+/* 管理模式下卡片不再点击打开详情：去掉手型指针、按压缩放和悬停变色 */
+.watch.manage .chip { cursor: default; }
+.watch.manage .chip:hover { background: var(--surface-2); border-color: rgba(17, 24, 39, 0.05); }
+.watch.manage .chip:active { transform: none; }
+.watch.manage .chip.in-strip { background: var(--accent-soft); border-color: var(--accent); }
 
 .stock-row:hover { background: rgba(17, 24, 39, 0.035); }
 
@@ -1338,6 +1371,11 @@ body {
 .sr-row:hover { background: #f3f7fd; }
 .sr-row .code { color: var(--muted); font-size: 11px; letter-spacing: 0.05em; }
 .sr-row .type { margin-left: auto; color: var(--muted); font-size: 10px; }
+
+/* 已显示在顶部指数列表中的指数：不可加入自选股，不响应点击 */
+.sr-row.locked { cursor: default; color: var(--muted); }
+.sr-row.locked:hover { background: transparent; }
+.sr-row.locked .type { color: var(--accent); }
 .sr-empty { padding: 12px 14px; color: var(--muted); font-size: 12px; }
 
 .list {

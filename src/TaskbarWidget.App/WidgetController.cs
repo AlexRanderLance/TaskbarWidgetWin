@@ -38,9 +38,26 @@ namespace TaskbarWidget.App
         private static readonly string[] StripIndexOrder = { "1.000001", "1.000688" };
         private static readonly HashSet<string> IndexSecids = new HashSet<string>(IndexSecidOrder);
 
+        // 顶部指数列表中港股、美股指数在东方财富的代码。东财的指数代码与行情使用的代码不同
+        // （hk.HSI、hk.HSTECH、us.IXIC、us.INX），检索结果按东财代码识别是否为顶部指数
+        private static readonly HashSet<string> TopIndexEastSecids = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "100.HSI",
+            "100.HSTECH",
+            "100.NDX",
+            "100.SPX"
+        };
+
         private readonly Dispatcher _dispatcher;
         private readonly EastmoneyClient _eastmoney = new EastmoneyClient();
         private readonly TencentClient _tencent = new TencentClient();
+        private readonly SinaClient _sina = new SinaClient();
+
+        /// <summary>各分时数据源的失败退避状态，键为数据源名称</summary>
+        private readonly ConcurrentDictionary<string, SourceBackoff> _trendBackoff = new ConcurrentDictionary<string, SourceBackoff>();
+
+        /// <summary>分时面板当前显示的请求状态提示，用于避免重复发送相同的提示</summary>
+        private string _detailStatus;
         private readonly WeatherClient _weatherClient = new WeatherClient();
         private readonly WatchlistStore _watchlist = new WatchlistStore();
         private readonly DispatcherTimer _marketTimer;
@@ -85,7 +102,8 @@ namespace TaskbarWidget.App
             _marketTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
             _marketTimer.Tick += (_, __) =>
             {
-                if (MarketHours.IsOpen(DateTime.Now))
+                // 三地市场（A股 / 港股 / 美股）任一在交易（含竞价、盘前盘后）时每分钟刷新行情
+                if (MarketHours.AnyTrading(DateTime.Now))
                 {
                     _ = RefreshQuotesAsync();
                 }
@@ -103,7 +121,8 @@ namespace TaskbarWidget.App
                     return;
                 }
 
-                if (!MarketHours.IsOpen(DateTime.Now))
+                // 按标的所属市场的交易时段轮询：港股、美股的交易时间长于 A股
+                if (!MarketHours.IsTrading(MarketHours.MarketOf(_detailSecid), DateTime.Now))
                 {
                     if (_detailOfflineDone)
                     {
@@ -150,7 +169,9 @@ namespace TaskbarWidget.App
             PushClipboard();
 
             var now = DateTime.Now;
-            if (MarketHours.IsOpen(now))
+            // 任一市场在交易（含美股盘前盘后）就刷新行情，保证每次打开面板都能拿到最新数据；
+            // 20 秒内重复打开面板不重复请求
+            if (MarketHours.AnyTrading(now))
             {
                 if ((now - _lastQuoteFetch).TotalSeconds > 20)
                 {
@@ -207,7 +228,12 @@ namespace TaskbarWidget.App
                     _ = SearchAsync(Text(root, "query"));
                     break;
                 case "addStock":
-                    _ = AddStockAsync(Text(root, "code"), Int(root, "market"), Text(root, "name"), Text(root, "eastSecid"));
+                    _ = AddStockAsync(
+                        Text(root, "code"),
+                        Int(root, "market"),
+                        Text(root, "name"),
+                        Text(root, "eastSecid"),
+                        root.Value<bool?>("isIndex") == true);
                     break;
                 case "removeStock":
                     RemoveStock(Text(root, "secid"));
@@ -243,6 +269,7 @@ namespace TaskbarWidget.App
                     break;
                 case "setStripAll":
                     _watchlist.SetAllStripSelected(root.Value<bool?>("selected") == true);
+                    SetAllIndicesStripSelected(root.Value<bool?>("selected") == true, false);
                     WriteStrip();
                     PushState();
                     break;
@@ -250,9 +277,9 @@ namespace TaskbarWidget.App
         }
 
         /// <summary>
-        /// 设置一个个股是否参与悬浮条轮播：保存后刷新悬浮条数据并同步面板。
+        /// 设置一个个股或顶部指数是否参与悬浮条轮播：保存后刷新悬浮条数据并同步面板。
         /// </summary>
-        /// <param name="secid">个股标识。</param>
+        /// <param name="secid">个股或指数标识。</param>
         /// <param name="selected">true 表示参与轮播。</param>
         private void SetStripSelected(string secid, bool selected)
         {
@@ -261,10 +288,69 @@ namespace TaskbarWidget.App
                 return;
             }
 
+            if (IndexSecids.Contains(secid))
+            {
+                SetIndexStripSelected(secid, selected);
+                return;
+            }
+
             // 悬浮条窗口每 2 秒自行拉取快照，这里只需保存并同步面板
             if (_watchlist.SetStripSelected(secid, selected))
             {
                 WriteStrip();
+                PushState();
+            }
+        }
+
+        /// <summary>
+        /// 取参与悬浮条轮播的顶部指数（保存在悬浮轮播条设置中）。
+        /// </summary>
+        /// <returns>指数标识集合。</returns>
+        private static HashSet<string> LoadStripIndices()
+        {
+            return new HashSet<string>(StripSettingsStore.Load().StripIndices ?? new List<string>(), StringComparer.Ordinal);
+        }
+
+        /// <summary>
+        /// 设置一个顶部指数是否参与悬浮条轮播：保存后同步面板（悬浮条窗口每 2 秒自行拉取快照）。
+        /// </summary>
+        /// <param name="secid">指数标识。</param>
+        /// <param name="selected">true 表示参与轮播。</param>
+        private void SetIndexStripSelected(string secid, bool selected)
+        {
+            var settings = StripSettingsStore.Load();
+            var secids = settings.StripIndices ?? new List<string>();
+            if (selected)
+            {
+                if (secids.Contains(secid))
+                {
+                    return;
+                }
+
+                secids.Add(secid);
+            }
+            else if (!secids.Remove(secid))
+            {
+                return;
+            }
+
+            settings.StripIndices = secids;
+            StripSettingsStore.Save(settings);
+            PushState();
+        }
+
+        /// <summary>
+        /// 设置全部顶部指数是否参与悬浮条轮播。
+        /// </summary>
+        /// <param name="selected">true 表示全部参与轮播。</param>
+        /// <param name="pushState">保存后是否向面板推送状态（「全选 / 全不选」由调用方统一推送一次）。</param>
+        private void SetAllIndicesStripSelected(bool selected, bool pushState)
+        {
+            var settings = StripSettingsStore.Load();
+            settings.StripIndices = selected ? IndexSecidOrder.ToList() : new List<string>();
+            StripSettingsStore.Save(settings);
+            if (pushState)
+            {
                 PushState();
             }
         }
@@ -304,7 +390,7 @@ namespace TaskbarWidget.App
                 return;
             }
 
-            if (!force && !MarketHours.IsOpen(DateTime.Now))
+            if (!force && !MarketHours.AnyTrading(DateTime.Now))
             {
                 return;
             }
@@ -360,7 +446,7 @@ namespace TaskbarWidget.App
                     _watchlist.UpdateName(quote.Secid, quote.Name);
                 }
 
-                await RefreshSparksAsync().ConfigureAwait(true);
+                await RefreshSparksAsync(!force).ConfigureAwait(true);
 
                 SaveQuotesCache();
                 SaveSparksCache();
@@ -443,11 +529,12 @@ namespace TaskbarWidget.App
             _detailSecid = secid;
             _detailPeriod = NormalizePeriod(period);
             _detailOfflineDone = false;
+            _detailStatus = null;
 
             if (_detailPeriod == "minute")
             {
                 _ = PollDetailAsync();
-                if (MarketHours.IsOpen(DateTime.Now))
+                if (MarketHours.IsTrading(MarketHours.MarketOf(secid), DateTime.Now))
                 {
                     _detailTimer.Start();
                 }
@@ -559,8 +646,11 @@ namespace TaskbarWidget.App
             }
 
             var quotes = OrderQuotes(_quotes);
-            // 只轮播自选股中勾选了「悬浮条轮播」的个股
-            foreach (var quote in quotes.Where(q => !q.IsIndex && IsInStripRotation(q.Secid)))
+            // 顶部指数只轮播在悬浮轮播条设置里勾选了轮播的；自选股只轮播勾选了「悬浮条轮播」的个股
+            var stripIndices = LoadStripIndices();
+            foreach (var quote in quotes.Where(q => IndexSecids.Contains(q.Secid)
+                         ? stripIndices.Contains(q.Secid)
+                         : IsInStripRotation(q.Secid)))
             {
                 var item = ToStripQuote(quote);
                 if (_sparks.TryGetValue(quote.Secid, out var spark))
@@ -651,7 +741,7 @@ namespace TaskbarWidget.App
             _detailBusy = true;
             try
             {
-                var trends = await GetTrendsFromAnyAsync(secid).ConfigureAwait(true);
+                var trends = await GetTrendsFromAnyAsync(secid, text => SetDetailStatus(secid, text)).ConfigureAwait(true);
                 if (secid != _detailSecid)
                 {
                     return;
@@ -686,22 +776,176 @@ namespace TaskbarWidget.App
             }
         }
 
-        private async Task<TrendResult> GetTrendsFromAnyAsync(string secid)
+        /// <summary>
+        /// 按顺序向各数据源请求当日分时数据：腾讯的各个接入主机 → 新浪 → 东方财富。
+        /// 拿到足够的数据即返回，否则返回点数最多的结果；连续失败的数据源会被暂停一段时间，暂停期间不再向它发请求。
+        /// </summary>
+        /// <param name="secid">标的代码</param>
+        /// <param name="progress">进度回调，参数为要在分时面板上显示的提示文字；为空表示不需要提示</param>
+        private async Task<TrendResult> GetTrendsFromAnyAsync(string secid, Action<string> progress = null)
         {
-            try
+            var sources = new List<KeyValuePair<string, Func<Task<TrendResult>>>>();
+            for (var i = 0; i < TencentClient.TrendHosts.Length; i++)
             {
-                var result = await _tencent.GetTrendsAsync(secid).ConfigureAwait(false);
+                var hostIndex = i;
+                sources.Add(new KeyValuePair<string, Func<Task<TrendResult>>>(
+                    "腾讯（" + TencentClient.TrendHosts[i].Name + "）",
+                    () => _tencent.GetTrendsAsync(secid, hostIndex)));
+            }
+
+            if (SinaClient.Supports(secid))
+            {
+                sources.Add(new KeyValuePair<string, Func<Task<TrendResult>>>(
+                    SinaClient.Name,
+                    () => _sina.GetTrendsAsync(secid)));
+            }
+
+            sources.Add(new KeyValuePair<string, Func<Task<TrendResult>>>(
+                "东方财富（push2.eastmoney.com）",
+                () => _eastmoney.GetTrendsAsync(ResolveEastSecid(secid))));
+
+            var best = new TrendResult();
+            var failed = false;
+            foreach (var source in sources)
+            {
+                var result = await GetTrendsFromSourceAsync(source.Key, source.Value, progress);
+                if (result == null)
+                {
+                    failed = true;
+                    continue;
+                }
+
                 if (result.Points.Count > 1)
                 {
+                    ReportTrendProgress(progress, null);
                     return result;
                 }
+
+                if (result.Points.Count > best.Points.Count)
+                {
+                    best = result;
+                }
+            }
+
+            ReportTrendProgress(progress, failed ? "分时数据获取失败，稍后自动重试…" : null);
+            return best;
+        }
+
+        /// <summary>
+        /// 向单个数据源请求分时数据：数据源处于暂停期时直接跳过；请求失败时记录失败次数并写入日志。
+        /// </summary>
+        /// <param name="source">数据源名称，用作退避状态的键</param>
+        /// <param name="fetch">执行实际请求的函数</param>
+        /// <param name="progress">进度回调，可为空</param>
+        /// <returns>数据源返回的结果；数据源被暂停或请求失败时返回 null</returns>
+        private async Task<TrendResult> GetTrendsFromSourceAsync(
+            string source,
+            Func<Task<TrendResult>> fetch,
+            Action<string> progress)
+        {
+            var backoff = _trendBackoff.GetOrAdd(source, key => new SourceBackoff());
+            if (backoff.IsPaused)
+            {
+                return null;
+            }
+
+            ReportTrendProgress(progress, "正在向" + source + "请求数据，请等待…");
+            TrendResult result;
+            try
+            {
+                result = await fetch();
             }
             catch (Exception ex)
             {
-                AppPaths.Log("tencent trends: " + ex.Message);
+                if (backoff.RecordFailure())
+                {
+                    AppPaths.Log("minute source paused: " + source + " (" + ex.Message + ")");
+                }
+                else
+                {
+                    AppPaths.Log("minute " + source + ": " + ex.Message);
+                }
+
+                return null;
             }
 
-            return await _eastmoney.GetTrendsAsync(ResolveEastSecid(secid)).ConfigureAwait(false);
+            if (backoff.RecordSuccess())
+            {
+                AppPaths.Log("minute source recovered: " + source);
+            }
+
+            return result;
+        }
+
+        /// <summary>向调用方报告分时数据的请求进度；文字为空表示清除提示</summary>
+        private static void ReportTrendProgress(Action<string> progress, string text)
+        {
+            progress?.Invoke(text);
+        }
+
+        /// <summary>更新分时面板上的数据请求状态提示；提示文字没有变化时不重复发送</summary>
+        private void SetDetailStatus(string secid, string text)
+        {
+            if (secid != _detailSecid || text == _detailStatus)
+            {
+                return;
+            }
+
+            _detailStatus = text;
+            Emit(new { type = "detailStatus", secid, text });
+        }
+
+        /// <summary>数据源的失败退避状态：连续失败达到阈值后暂停一段时间，暂停结束后先试一次以确认是否恢复</summary>
+        private sealed class SourceBackoff
+        {
+            private const int FailureThreshold = 5;
+            private static readonly TimeSpan PauseDuration = TimeSpan.FromMinutes(5);
+
+            private int _failures;
+            private DateTime _pausedUntil = DateTime.MinValue;
+            private bool _recovering;
+
+            /// <summary>获取当前是否处于暂停期</summary>
+            public bool IsPaused
+            {
+                get
+                {
+                    lock (this)
+                    {
+                        return DateTime.Now < _pausedUntil;
+                    }
+                }
+            }
+
+            /// <summary>记录一次失败；进入暂停期时返回 true</summary>
+            public bool RecordFailure()
+            {
+                lock (this)
+                {
+                    if (++_failures < FailureThreshold)
+                    {
+                        return false;
+                    }
+
+                    _failures = 0;
+                    _pausedUntil = DateTime.Now.Add(PauseDuration);
+                    _recovering = true;
+                    return true;
+                }
+            }
+
+            /// <summary>记录一次成功；如果这次成功结束了一次暂停期则返回 true</summary>
+            public bool RecordSuccess()
+            {
+                lock (this)
+                {
+                    _failures = 0;
+                    _pausedUntil = DateTime.MinValue;
+                    var recovering = _recovering;
+                    _recovering = false;
+                    return recovering;
+                }
+            }
         }
 
         private string ResolveEastSecid(string secid)
@@ -730,12 +974,26 @@ namespace TaskbarWidget.App
             return secid;
         }
 
-        private async Task RefreshSparksAsync()
+        /// <summary>
+        /// 刷新自选股的迷你走势。日常刷新只更新正在交易的市场，休市市场的走势不会变化，
+        /// 保留上一次的结果；强制刷新（启动、手动刷新、添加自选股）时更新全部。
+        /// </summary>
+        /// <param name="onlyTrading">true 表示只刷新所属市场正在交易的自选股。</param>
+        private async Task RefreshSparksAsync(bool onlyTrading)
         {
-            var items = _watchlist.Items.ToList();
-            if (items.Count == 0)
+            var all = _watchlist.Items.ToList();
+            if (all.Count == 0)
             {
                 _sparks.Clear();
+                return;
+            }
+
+            var now = DateTime.Now;
+            var items = onlyTrading
+                ? all.Where(item => MarketHours.IsTrading(MarketHours.MarketOf(item.Secid), now)).ToList()
+                : all;
+            if (items.Count == 0)
+            {
                 return;
             }
 
@@ -781,12 +1039,16 @@ namespace TaskbarWidget.App
                 _sparks[pair.Key] = pair.Value;
             }
 
-            foreach (var stale in _sparks.Keys.Where(k => items.All(i => i.Secid != k)).ToList())
+            foreach (var stale in _sparks.Keys.Where(k => all.All(i => i.Secid != k)).ToList())
             {
                 _sparks.Remove(stale);
             }
         }
 
+        /// <summary>
+        /// 检索证券（含指数），并把属于面板顶部指数列表的指数标记出来：这些指数已在顶部显示，不能加入自选股。
+        /// </summary>
+        /// <param name="query">代码或名称关键字。</param>
         private async Task SearchAsync(string query)
         {
             _searchCts?.Cancel();
@@ -799,6 +1061,12 @@ namespace TaskbarWidget.App
                 if (cts.IsCancellationRequested)
                 {
                     return;
+                }
+
+                foreach (var item in items.Where(item => item.IsIndex))
+                {
+                    item.InTopIndexList = IndexSecids.Contains(item.Market + "." + item.Code) ||
+                                          TopIndexEastSecids.Contains(item.EastSecid);
                 }
 
                 Emit(new { type = "searchResults", query, items });
@@ -814,7 +1082,15 @@ namespace TaskbarWidget.App
             }
         }
 
-        private async Task AddStockAsync(string code, int market, string name, string eastSecid)
+        /// <summary>
+        /// 把一只证券加入自选股。指数只在行情接口能取到它的行情时才允许添加（部分海外指数没有行情）。
+        /// </summary>
+        /// <param name="code">证券代码。</param>
+        /// <param name="market">市场：0 深市、1 沪市、2 港股、3 美股；为负数时按代码格式推断。</param>
+        /// <param name="name">名称，可以留空，留空时从行情接口取。</param>
+        /// <param name="eastSecid">东方财富的代码，留空时按市场规则生成。</param>
+        /// <param name="isIndex">是否为指数。</param>
+        private async Task AddStockAsync(string code, int market, string name, string eastSecid, bool isIndex)
         {
             code = (code ?? string.Empty).Trim();
             eastSecid = (eastSecid ?? string.Empty).Trim();
@@ -855,13 +1131,23 @@ namespace TaskbarWidget.App
             }
             else if (market == 2)
             {
-                if (code.Length < 4 || code.Length > 5 || !code.All(char.IsDigit))
+                var digits = code.Length >= 4 && code.Length <= 5 && code.All(char.IsDigit);
+
+                // 港股指数的代码是字母（如恒生国企指数 HSCEI），其余港股的代码都是 4 到 5 位数字
+                if (!digits && !(isIndex && code.All(char.IsLetterOrDigit)))
                 {
                     Toast("港股需要 5 位数字代码");
                     return;
                 }
 
-                code = code.PadLeft(5, '0');
+                if (digits)
+                {
+                    code = code.PadLeft(5, '0');
+                }
+                else
+                {
+                    code = code.ToUpperInvariant();
+                }
             }
             else if (market == 3)
             {
@@ -884,7 +1170,9 @@ namespace TaskbarWidget.App
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(name))
+            // 指数：行情接口必须能取到它的行情才允许添加；名称留空时同样从行情接口取名称
+            var quoteFound = false;
+            if (isIndex || string.IsNullOrWhiteSpace(name))
             {
                 try
                 {
@@ -892,7 +1180,11 @@ namespace TaskbarWidget.App
                     var quote = quotes.FirstOrDefault();
                     if (quote != null)
                     {
-                        name = quote.Name;
+                        quoteFound = true;
+                        if (string.IsNullOrWhiteSpace(name))
+                        {
+                            name = quote.Name;
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -900,7 +1192,7 @@ namespace TaskbarWidget.App
                     AppPaths.Log("add validate: " + ex.Message);
                 }
 
-                if (string.IsNullOrWhiteSpace(name) && !string.IsNullOrEmpty(eastSecid))
+                if (!quoteFound && string.IsNullOrWhiteSpace(name) && !string.IsNullOrEmpty(eastSecid))
                 {
                     try
                     {
@@ -915,6 +1207,12 @@ namespace TaskbarWidget.App
                     {
                         AppPaths.Log("add eastmoney validate: " + ex.Message);
                     }
+                }
+
+                if (isIndex && !quoteFound)
+                {
+                    Toast("该指数暂不支持行情，无法添加");
+                    return;
                 }
             }
 
@@ -1106,7 +1404,9 @@ namespace TaskbarWidget.App
                 quotes = _quotes,
                 sparks = _sparks,
                 watchlist = _watchlist.Items,
+                stripIndices = StripSettingsStore.Load().StripIndices ?? new List<string>(),
                 marketOpen = MarketHours.IsOpen(DateTime.Now),
+                markets = MarketHours.GetStatuses(DateTime.Now),
                 updatedAt = _lastQuoteFetch
             };
         }

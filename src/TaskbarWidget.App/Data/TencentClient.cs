@@ -15,6 +15,31 @@ namespace TaskbarWidget.App.Data
     {
         private static readonly Encoding Gbk = Encoding.GetEncoding("GBK");
 
+        /// <summary>分时接口的一个接入主机：同一接口在不同域名下的入口</summary>
+        public sealed class TrendHost
+        {
+            /// <summary>主机名称，用于界面提示和日志</summary>
+            public string Name { get; private set; }
+
+            /// <summary>请求地址前缀，使用时在其后拼接标的代码</summary>
+            public string Url { get; private set; }
+
+            /// <summary>创建接入主机</summary>
+            public TrendHost(string name, string url)
+            {
+                Name = name;
+                Url = url;
+            }
+        }
+
+        /// <summary>分时接口的接入主机，依次尝试：前一个请求失败时再试下一个</summary>
+        public static readonly TrendHost[] TrendHosts =
+        {
+            new TrendHost("web.ifzq.gtimg.cn", "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code="),
+            new TrendHost("ifzq.gtimg.cn", "https://ifzq.gtimg.cn/appstock/app/minute/query?code="),
+            new TrendHost("proxy.finance.qq.com", "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query?code=")
+        };
+
         private readonly HttpClient _http;
 
         public TencentClient()
@@ -133,7 +158,13 @@ namespace TaskbarWidget.App.Data
             return quotes;
         }
 
-        public async Task<TrendResult> GetTrendsAsync(string secid, CancellationToken cancellationToken = default(CancellationToken))
+        /// <summary>从指定序号的接入主机获取当日分时数据；请求失败时抛出异常，由调用方改试其他主机</summary>
+        /// <param name="secid">标的代码，如 1.688825、0.300672、hk.01810</param>
+        /// <param name="hostIndex">接入主机在 TrendHosts 中的序号</param>
+        public async Task<TrendResult> GetTrendsAsync(
+            string secid,
+            int hostIndex,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             var result = new TrendResult();
             var code = ToTencentCode(secid);
@@ -142,7 +173,8 @@ namespace TaskbarWidget.App.Data
                 return result;
             }
 
-            var url = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + Uri.EscapeDataString(code);
+            var host = TrendHosts[Math.Max(0, Math.Min(hostIndex, TrendHosts.Length - 1))];
+            var url = host.Url + Uri.EscapeDataString(code);
             using (var response = await _http.GetAsync(url, cancellationToken).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();

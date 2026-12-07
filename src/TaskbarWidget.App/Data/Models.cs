@@ -69,18 +69,351 @@ namespace TaskbarWidget.App.Data
         };
     }
 
+    /// <summary>
+    /// 市场交易时段状态，对应面板上的颜色：绿色 = 正式交易中，
+    /// 黄色 = 集合竞价或盘前 / 盘后交易，红色 = 闭市。
+    /// </summary>
+    public enum MarketPhase
+    {
+        /// <summary>闭市：非交易日、午间休市或当日交易已结束</summary>
+        Closed,
+        /// <summary>正式交易时段（连续竞价）</summary>
+        Open,
+        /// <summary>集合竞价（开盘 / 收盘），或美股的盘前、盘后交易时段</summary>
+        Extended
+    }
+
+    /// <summary>
+    /// 单个市场（A股 / 港股 / 美股）在某一时刻的开盘状态，随行情状态一起推送给面板。
+    /// </summary>
+    public sealed class MarketStatus
+    {
+        /// <summary>市场标识：cn（A股）/ hk（港股）/ us（美股）</summary>
+        public string Key { get; set; } = string.Empty;
+        /// <summary>市场简称：A股 / 港股 / 美股</summary>
+        public string Name { get; set; } = string.Empty;
+        /// <summary>状态：open（正式交易）/ extended（竞价或盘前盘后）/ closed（闭市）</summary>
+        public string Phase { get; set; } = string.Empty;
+        /// <summary>状态文字，如「交易中」「午间休市」「盘前交易」</summary>
+        public string Label { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// 交易时段规则。A股、港股按本机本地时间（北京时间）判断，美股按美东时间判断并自动处理夏令时。
+    /// 只区分周末，不包含法定节假日。
+    /// </summary>
     public static class MarketHours
     {
+        /// <summary>面板上展示的市场，顺序即显示顺序</summary>
+        public static readonly string[] DisplayMarkets = { "cn", "hk", "us" };
+
+        /// <summary>美东时区。美股自 2026-12-06 起实行 23/5 交易，所有时段均以美东时间为准</summary>
+        private static readonly TimeZoneInfo UsEastern =
+            TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+
+        /// <summary>
+        /// 判断 A股是否处于正式交易时段（不含开盘集合竞价）。
+        /// </summary>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>正式交易时段内为 true。</returns>
         public static bool IsOpen(DateTime time)
         {
-            if (time.DayOfWeek == DayOfWeek.Saturday || time.DayOfWeek == DayOfWeek.Sunday)
+            return GetPhase("cn", time) == MarketPhase.Open;
+        }
+
+        /// <summary>
+        /// 根据标的代码判断所属市场。
+        /// </summary>
+        /// <param name="secid">标的代码，如 1.600519、hk.00700、us.IXIC。</param>
+        /// <returns>cn（A股）/ hk（港股）/ us（美股）。</returns>
+        public static string MarketOf(string secid)
+        {
+            if (secid != null && secid.StartsWith("hk.", StringComparison.Ordinal))
             {
-                return false;
+                return "hk";
             }
 
-            var t = time.TimeOfDay;
-            return (t >= new TimeSpan(9, 30, 0) && t <= new TimeSpan(11, 30, 0)) ||
-                   (t >= new TimeSpan(13, 0, 0) && t <= new TimeSpan(15, 0, 0));
+            if (secid != null && secid.StartsWith("us.", StringComparison.Ordinal))
+            {
+                return "us";
+            }
+
+            return "cn";
+        }
+
+        /// <summary>
+        /// 取得指定市场在某一时刻的交易时段状态。
+        /// </summary>
+        /// <param name="market">市场：cn / hk / us。</param>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>闭市 / 正式交易 / 竞价或盘前盘后。</returns>
+        public static MarketPhase GetPhase(string market, DateTime time)
+        {
+            switch (market)
+            {
+                case "hk":
+                    return GetHkPhase(time);
+                case "us":
+                    return GetUsPhase(time);
+                default:
+                    return GetCnPhase(time);
+            }
+        }
+
+        /// <summary>
+        /// 判断指定市场是否处于交易状态（正式交易，或集合竞价、盘前盘后交易）。
+        /// </summary>
+        /// <param name="market">市场：cn / hk / us。</param>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>非闭市状态即为 true。</returns>
+        public static bool IsTrading(string market, DateTime time)
+        {
+            return GetPhase(market, time) != MarketPhase.Closed;
+        }
+
+        /// <summary>
+        /// 判断 A股、港股、美股中是否至少有一个正在交易（含集合竞价与盘前盘后时段）。
+        /// </summary>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>任一市场在交易即为 true。</returns>
+        public static bool AnyTrading(DateTime time)
+        {
+            foreach (var market in DisplayMarkets)
+            {
+                if (IsTrading(market, time))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 取得指定市场在某一时刻的开盘状态（含状态文字）。
+        /// </summary>
+        /// <param name="market">市场：cn / hk / us。</param>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>市场状态对象。</returns>
+        public static MarketStatus GetStatus(string market, DateTime time)
+        {
+            var key = market == "hk" || market == "us" ? market : "cn";
+            var us = key == "us";
+            var local = us ? TimeZoneInfo.ConvertTime(time, UsEastern) : time;
+            var phase = GetPhase(key, time);
+            string label;
+            switch (key)
+            {
+                case "hk":
+                    label = GetHkLabel(phase, local);
+                    break;
+                case "us":
+                    label = GetUsLabel(phase, local);
+                    break;
+                default:
+                    label = GetCnLabel(phase, local);
+                    break;
+            }
+
+            return new MarketStatus
+            {
+                Key = key,
+                Name = key == "cn" ? "A股" : key == "hk" ? "港股" : "美股",
+                Phase = phase == MarketPhase.Open ? "open" : phase == MarketPhase.Extended ? "extended" : "closed",
+                Label = label
+            };
+        }
+
+        /// <summary>
+        /// 取得面板展示的全部市场（A股 / 港股 / 美股）在某一时刻的开盘状态。
+        /// </summary>
+        /// <param name="time">本机本地时间。</param>
+        /// <returns>按显示顺序排列的市场状态列表。</returns>
+        public static List<MarketStatus> GetStatuses(DateTime time)
+        {
+            var list = new List<MarketStatus>();
+            foreach (var market in DisplayMarkets)
+            {
+                list.Add(GetStatus(market, time));
+            }
+
+            return list;
+        }
+
+        /// <summary>
+        /// A股交易时段：9:15–9:30 开盘集合竞价，9:30–11:30 与 13:00–14:57 连续竞价，
+        /// 14:57–15:00 收盘集合竞价。
+        /// </summary>
+        private static MarketPhase GetCnPhase(DateTime time)
+        {
+            if (IsWeekend(time))
+            {
+                return MarketPhase.Closed;
+            }
+
+            var m = Minute(time);
+            if (InRange(m, 555, 570) || InRange(m, 897, 900))
+            {
+                return MarketPhase.Extended;
+            }
+
+            if (InRange(m, 570, 690) || InRange(m, 780, 897))
+            {
+                return MarketPhase.Open;
+            }
+
+            return MarketPhase.Closed;
+        }
+
+        /// <summary>
+        /// 港股交易时段：9:00–9:30 开盘竞价，9:30–12:00 与 13:00–16:00 连续竞价，
+        /// 16:00–16:10 收盘竞价。
+        /// </summary>
+        private static MarketPhase GetHkPhase(DateTime time)
+        {
+            if (IsWeekend(time))
+            {
+                return MarketPhase.Closed;
+            }
+
+            var m = Minute(time);
+            if (InRange(m, 540, 570) || InRange(m, 960, 970))
+            {
+                return MarketPhase.Extended;
+            }
+
+            if (InRange(m, 570, 720) || InRange(m, 780, 960))
+            {
+                return MarketPhase.Open;
+            }
+
+            return MarketPhase.Closed;
+        }
+
+        /// <summary>
+        /// 美股 23/5 交易时段（美东时间）：周日 21:00 至周五 20:00 连续交易，
+        /// 其中 9:30–16:00 为常规时段，每个交易日 20:00–21:00 暂停一小时，
+        /// 其余为盘前、盘后与隔夜时段。
+        /// </summary>
+        private static MarketPhase GetUsPhase(DateTime time)
+        {
+            var et = TimeZoneInfo.ConvertTime(time, UsEastern);
+            var m = Minute(et);
+            if (et.DayOfWeek == DayOfWeek.Saturday)
+            {
+                return MarketPhase.Closed;
+            }
+
+            if (et.DayOfWeek == DayOfWeek.Sunday)
+            {
+                return m >= 1260 ? MarketPhase.Extended : MarketPhase.Closed;
+            }
+
+            if (InRange(m, 570, 960))
+            {
+                return MarketPhase.Open;
+            }
+
+            if ((et.DayOfWeek == DayOfWeek.Friday && m >= 1200) || InRange(m, 1200, 1260))
+            {
+                return MarketPhase.Closed;
+            }
+
+            return MarketPhase.Extended;
+        }
+
+        /// <summary>
+        /// 取得 A股的状态文字。
+        /// </summary>
+        private static string GetCnLabel(MarketPhase phase, DateTime time)
+        {
+            var m = Minute(time);
+            if (phase == MarketPhase.Open)
+            {
+                return "交易中";
+            }
+
+            if (phase == MarketPhase.Extended)
+            {
+                return m < 570 ? "开盘竞价" : "收盘竞价";
+            }
+
+            if (!IsWeekend(time) && InRange(m, 690, 780))
+            {
+                return "午间休市";
+            }
+
+            return IsWeekend(time) ? "周末休市" : "已收盘";
+        }
+
+        /// <summary>
+        /// 取得港股的状态文字。
+        /// </summary>
+        private static string GetHkLabel(MarketPhase phase, DateTime time)
+        {
+            var m = Minute(time);
+            if (phase == MarketPhase.Open)
+            {
+                return "交易中";
+            }
+
+            if (phase == MarketPhase.Extended)
+            {
+                return m < 570 ? "开盘竞价" : "收盘竞价";
+            }
+
+            if (!IsWeekend(time) && InRange(m, 720, 780))
+            {
+                return "午间休市";
+            }
+
+            return IsWeekend(time) ? "周末休市" : "已收盘";
+        }
+
+        /// <summary>
+        /// 取得美股的状态文字，参数为美东时间。
+        /// </summary>
+        private static string GetUsLabel(MarketPhase phase, DateTime et)
+        {
+            if (phase == MarketPhase.Open)
+            {
+                return "交易中";
+            }
+
+            if (phase == MarketPhase.Extended)
+            {
+                // 16:00–20:00 是当日常规时段之后的盘后交易；
+                // 21:00 至次日 9:30（含隔夜时段）是下一个交易日开盘之前的盘前交易
+                return InRange(Minute(et), 960, 1200) ? "盘后交易" : "盘前交易";
+            }
+
+            var weekend = et.DayOfWeek == DayOfWeek.Saturday || et.DayOfWeek == DayOfWeek.Sunday ||
+                          (et.DayOfWeek == DayOfWeek.Friday && Minute(et) >= 1200);
+            return weekend ? "周末休市" : "休市";
+        }
+
+        /// <summary>
+        /// 判断是否为周六或周日。
+        /// </summary>
+        private static bool IsWeekend(DateTime time)
+        {
+            return time.DayOfWeek == DayOfWeek.Saturday || time.DayOfWeek == DayOfWeek.Sunday;
+        }
+
+        /// <summary>
+        /// 取得一天中的分钟数（0–1439）。
+        /// </summary>
+        private static int Minute(DateTime time)
+        {
+            return time.Hour * 60 + time.Minute;
+        }
+
+        /// <summary>
+        /// 判断分钟数是否落在 [from, to) 区间内。
+        /// </summary>
+        private static bool InRange(int minutes, int from, int to)
+        {
+            return minutes >= from && minutes < to;
         }
     }
 
@@ -188,6 +521,8 @@ namespace TaskbarWidget.App.Data
         public bool Dark { get; set; }
         /// <summary>是否跟随日出、日落自动切换风格（日出后浅色，日落后深色）；默认 false。</summary>
         public bool FollowSun { get; set; }
+        /// <summary>参与悬浮条轮播的顶部指数（面板顶部指数列表中勾选了轮播的指数）；为空表示指数都不轮播。</summary>
+        public List<string> StripIndices { get; set; } = new List<string>();
         public double Left { get; set; } = -1;
         public double Top { get; set; } = -1;
     }

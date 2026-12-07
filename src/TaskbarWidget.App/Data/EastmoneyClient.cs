@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -10,6 +10,9 @@ using Newtonsoft.Json.Linq;
 
 namespace TaskbarWidget.App.Data
 {
+    /// <summary>
+    /// 检索结果：代码、所属市场、名称等；市场编号与自选股一致（0 深市、1 沪市、2 港股、3 美股）。
+    /// </summary>
     public sealed class SearchItem
     {
         public string Code { get; set; } = string.Empty;
@@ -17,6 +20,12 @@ namespace TaskbarWidget.App.Data
         public string Name { get; set; } = string.Empty;
         public string TypeName { get; set; } = string.Empty;
         public string EastSecid { get; set; } = string.Empty;
+
+        /// <summary>是否为指数。</summary>
+        public bool IsIndex { get; set; }
+
+        /// <summary>是否为面板顶部指数列表中的指数；这些指数已在顶部显示，不能再加入自选股。</summary>
+        public bool InTopIndexList { get; set; }
     }
 
     public sealed class EastmoneyClient
@@ -323,13 +332,13 @@ namespace TaskbarWidget.App.Data
                     var typeName = Text(item, "SecurityTypeName");
                     if (string.IsNullOrEmpty(code) ||
                         !int.TryParse(marketText, out var market) ||
-                        typeName.Contains("指数") ||
                         typeName.Contains("板块") ||
                         typeName.Contains("三板"))
                     {
                         continue;
                     }
 
+                    var isIndex = typeName.Contains("指数");
                     int internalMarket;
                     if (market == 0 || market == 1)
                     {
@@ -353,6 +362,17 @@ namespace TaskbarWidget.App.Data
                     {
                         internalMarket = 3;
                     }
+                    else if (isIndex && market == 100)
+                    {
+                        // 东财把港股、美股以及其他市场的指数都归在 100 号市场下，代码为字母：
+                        // 恒生系列指数（HS 开头）归入港股，其余（纳斯达克、标普、道琼斯等）归入美股
+                        internalMarket = code.StartsWith("HS", StringComparison.OrdinalIgnoreCase) ? 2 : 3;
+                        if (code.Equals("DJIA", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 东财的道琼斯代码是 DJIA，行情接口（腾讯）使用 DJI
+                            code = "DJI";
+                        }
+                    }
                     else
                     {
                         continue;
@@ -364,7 +384,10 @@ namespace TaskbarWidget.App.Data
                         eastSecid = market + "." + code;
                     }
 
-                    if (results.Any(r => r.Market == internalMarket && r.Code == code))
+                    var name = Text(item, "Name");
+                    // 同一个指数可能在沪深两个市场下各有一条（如沪深 300：1.000300 和 0.399300），只保留第一条
+                    if (results.Any(r => r.Market == internalMarket && r.Code == code) ||
+                        (isIndex && results.Any(r => r.IsIndex && r.Name == name)))
                     {
                         continue;
                     }
@@ -373,9 +396,10 @@ namespace TaskbarWidget.App.Data
                     {
                         Code = code,
                         Market = internalMarket,
-                        Name = Text(item, "Name"),
+                        Name = name,
                         TypeName = typeName,
-                        EastSecid = eastSecid
+                        EastSecid = eastSecid,
+                        IsIndex = isIndex
                     });
                 }
             }

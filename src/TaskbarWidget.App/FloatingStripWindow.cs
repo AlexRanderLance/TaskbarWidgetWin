@@ -7,6 +7,7 @@
 //             保存的位置不在任何显示器可见范围内时，回到主屏左下角。
 //             提供深色 / 浅色两套配色（浅色对齐面板风格），可在右键菜单中手动切换，
 //             也可以设为跟随日出、日落自动切换（日出后浅色，日落后深色）。
+//             迷你走势以昨收价（0%）为分界线：分界线以上为红色，以下为绿色。
 // 创建日期 : 2026-12-02
 // 修改日期 : 2026-12-07
 //------------------------------------------------------------------------------
@@ -77,7 +78,9 @@ namespace TaskbarWidget.App
         private readonly Canvas _nameHost;
         private readonly TextBlock _nameText;
         private readonly TranslateTransform _nameShift = new TranslateTransform();
-        private readonly Polyline _sparkLine;
+        // 迷你走势以昨收价（0%）为分界线拆成红、绿两条折线：_sparkUp 在分界线及其上方，_sparkDown 在分界线及其下方
+        private readonly System.Windows.Shapes.Path _sparkUp;
+        private readonly System.Windows.Shapes.Path _sparkDown;
         private readonly TextBlock _priceText;
         private readonly TextBlock _pctText;
         private readonly Rectangle[] _separators;
@@ -148,19 +151,12 @@ namespace TaskbarWidget.App
             _nameHost.Children.Add(_nameText);
             Grid.SetColumn(_nameHost, 0);
 
-            _sparkLine = new Polyline
-            {
-                Width = SparkWidth,
-                Height = 20,
-                Stretch = Stretch.None,
-                StrokeThickness = 1.6,
-                StrokeLineJoin = PenLineJoin.Round,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                VerticalAlignment = VerticalAlignment.Center,
-                Visibility = Visibility.Collapsed
-            };
-            Grid.SetColumn(_sparkLine, 2);
+            _sparkUp = CreateSparkPath();
+            _sparkDown = CreateSparkPath();
+            _sparkUp.Stroke = LightPalette.Up;
+            _sparkDown.Stroke = LightPalette.Down;
+            Grid.SetColumn(_sparkUp, 2);
+            Grid.SetColumn(_sparkDown, 2);
 
             _priceText = new TextBlock
             {
@@ -192,7 +188,8 @@ namespace TaskbarWidget.App
             };
 
             _quotePanel.Children.Add(_nameHost);
-            _quotePanel.Children.Add(_sparkLine);
+            _quotePanel.Children.Add(_sparkUp);
+            _quotePanel.Children.Add(_sparkDown);
             _quotePanel.Children.Add(_priceText);
             _quotePanel.Children.Add(_pctText);
             foreach (var separator in _separators)
@@ -304,6 +301,9 @@ namespace TaskbarWidget.App
                 separator.Fill = Palette.Separator;
             }
 
+            // 迷你走势固定按「分界线以上红、以下绿」着色，两种配色使用各自的涨跌色
+            _sparkUp.Stroke = Palette.Up;
+            _sparkDown.Stroke = Palette.Down;
             RenderQuote();
         }
 
@@ -345,8 +345,7 @@ namespace TaskbarWidget.App
                 _nameShift.X = 0;
                 _priceText.Text = string.Empty;
                 _pctText.Text = string.Empty;
-                _sparkLine.Points = null;
-                _sparkLine.Visibility = Visibility.Collapsed;
+                ShowSpark(null, null);
                 foreach (var separator in _separators)
                 {
                     separator.Visibility = Visibility.Collapsed;
@@ -378,7 +377,28 @@ namespace TaskbarWidget.App
                             quote.ChangePercent.ToString("0.00") + "%";
             _pctText.Foreground = brush;
 
-            RenderSpark(quote, brush);
+            RenderSpark(quote);
+        }
+
+        /// <summary>
+        /// 创建迷你走势的一条折线（不填充，圆头圆角），初始为隐藏状态。
+        /// </summary>
+        /// <returns>折线图形。</returns>
+        private static System.Windows.Shapes.Path CreateSparkPath()
+        {
+            return new System.Windows.Shapes.Path
+            {
+                Width = SparkWidth,
+                Height = 20,
+                Stretch = Stretch.None,
+                StrokeThickness = 1.6,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
         }
 
         private static Rectangle CreateSeparator(int column)
@@ -428,7 +448,13 @@ namespace TaskbarWidget.App
             _nameShift.BeginAnimation(TranslateTransform.XProperty, animation);
         }
 
-        private void RenderSpark(StripQuote quote, Brush brush)
+        /// <summary>
+        /// 绘制迷你走势：以昨收价（0%）为分界线，高于分界线的部分为红色，低于分界线的部分为绿色，
+        /// 跨过分界线的一段在交点处拆开；没有昨收价时以第一个点作为分界线。
+        /// 分界线始终包含在纵向范围内，走势再高或再低也不会超出图形。
+        /// </summary>
+        /// <param name="quote">当前显示的行情。</param>
+        private void RenderSpark(StripQuote quote)
         {
             var values = new List<double>();
             if (quote.Spark != null)
@@ -444,13 +470,13 @@ namespace TaskbarWidget.App
 
             if (values.Count < 2)
             {
-                _sparkLine.Points = null;
-                _sparkLine.Visibility = Visibility.Collapsed;
+                ShowSpark(null, null);
                 return;
             }
 
-            var min = values[0];
-            var max = values[0];
+            var baseline = quote.PrevClose > 0 && !double.IsInfinity(quote.PrevClose) ? quote.PrevClose : values[0];
+            var min = baseline;
+            var max = baseline;
             foreach (var value in values)
             {
                 if (value < min) min = value;
@@ -463,7 +489,7 @@ namespace TaskbarWidget.App
                 range = 1;
             }
 
-            var points = new PointCollection();
+            var points = new List<Point>(values.Count);
             for (var i = 0; i < values.Count; i++)
             {
                 var x = 2 + i * 48.0 / (values.Count - 1);
@@ -471,9 +497,106 @@ namespace TaskbarWidget.App
                 points.Add(new Point(x, y));
             }
 
-            _sparkLine.Points = points;
-            _sparkLine.Stroke = brush;
-            _sparkLine.Visibility = Visibility.Visible;
+            var baselineY = 18 - (baseline - min) / range * 16.0;
+            var above = new List<PointCollection>();
+            var below = new List<PointCollection>();
+            SplitByBaseline(points, baselineY, above, below);
+            ShowSpark(CreateSparkGeometry(above), CreateSparkGeometry(below));
+        }
+
+        /// <summary>
+        /// 更新两条迷你走势折线的图形；图形为空（没有这一侧的走势）时隐藏对应的折线。
+        /// </summary>
+        /// <param name="up">分界线及其上方的折线图形。</param>
+        /// <param name="down">分界线下方的折线图形。</param>
+        private void ShowSpark(Geometry up, Geometry down)
+        {
+            _sparkUp.Data = up;
+            _sparkDown.Data = down;
+            _sparkUp.Visibility = up == null ? Visibility.Collapsed : Visibility.Visible;
+            _sparkDown.Visibility = down == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        /// <summary>
+        /// 把折线按水平分界线拆成两组：分界线及其上方的部分，以及分界线下方的部分。
+        /// 跨过分界线的一段在交点处拆开，交点同时作为两段的端点，保证折线看起来是连续的。
+        /// </summary>
+        /// <param name="points">折线的顶点（图形坐标，纵坐标向下增大）。</param>
+        /// <param name="baselineY">分界线的纵坐标。</param>
+        /// <param name="above">返回分界线及其上方的各段折线。</param>
+        /// <param name="below">返回分界线下方的各段折线。</param>
+        private static void SplitByBaseline(
+            List<Point> points,
+            double baselineY,
+            List<PointCollection> above,
+            List<PointCollection> below)
+        {
+            for (var i = 1; i < points.Count; i++)
+            {
+                var start = points[i - 1];
+                var end = points[i];
+                var startAbove = start.Y <= baselineY;
+                var endAbove = end.Y <= baselineY;
+                if (startAbove == endAbove)
+                {
+                    AppendSegment(startAbove ? above : below, start, end);
+                    continue;
+                }
+
+                // 这一段跨过分界线：求它与分界线的交点
+                var ratio = (baselineY - start.Y) / (end.Y - start.Y);
+                var crossing = new Point(start.X + (end.X - start.X) * ratio, baselineY);
+                AppendSegment(startAbove ? above : below, start, crossing);
+                AppendSegment(startAbove ? below : above, crossing, end);
+            }
+        }
+
+        /// <summary>
+        /// 把一段折线接到同侧上一段的末尾；与上一段不相连时另起一段。
+        /// </summary>
+        /// <param name="lines">同一侧的各段折线。</param>
+        /// <param name="start">这一段的起点。</param>
+        /// <param name="end">这一段的终点。</param>
+        private static void AppendSegment(List<PointCollection> lines, Point start, Point end)
+        {
+            var last = lines.Count > 0 ? lines[lines.Count - 1] : null;
+            if (last != null && last.Count > 0)
+            {
+                var tail = last[last.Count - 1];
+                if (Math.Abs(tail.X - start.X) < 0.001 && Math.Abs(tail.Y - start.Y) < 0.001)
+                {
+                    last.Add(end);
+                    return;
+                }
+            }
+
+            lines.Add(new PointCollection { start, end });
+        }
+
+        /// <summary>
+        /// 把多段折线合并为一个只描边、不填充的几何图形。
+        /// </summary>
+        /// <param name="lines">各段折线。</param>
+        /// <returns>折线图形；没有任何折线时返回 null。</returns>
+        private static Geometry CreateSparkGeometry(List<PointCollection> lines)
+        {
+            if (lines.Count == 0)
+            {
+                return null;
+            }
+
+            var geometry = new StreamGeometry();
+            using (var context = geometry.Open())
+            {
+                foreach (var line in lines)
+                {
+                    context.BeginFigure(line[0], false, false);
+                    context.PolyLineTo(line, true, true);
+                }
+            }
+
+            geometry.Freeze();
+            return geometry;
         }
 
         private void RotateQuote()
