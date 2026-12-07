@@ -312,7 +312,8 @@ namespace TaskbarWidget.App
         }
 
         /// <summary>
-        /// 设置一个顶部指数是否参与悬浮条轮播：保存后同步面板（悬浮条窗口每 2 秒自行拉取快照）。
+        /// 设置一个顶部指数是否参与悬浮条轮播：保存后同步面板（悬浮条窗口每 2 秒自行拉取快照），
+        /// 加入轮播时立即补取该指数的迷你走势。
         /// </summary>
         /// <param name="secid">指数标识。</param>
         /// <param name="selected">true 表示参与轮播。</param>
@@ -337,6 +338,10 @@ namespace TaskbarWidget.App
             settings.StripIndices = secids;
             StripSettingsStore.Save(settings);
             PushState();
+            if (selected)
+            {
+                _ = RefreshIndexSparksAsync();
+            }
         }
 
         /// <summary>
@@ -352,6 +357,11 @@ namespace TaskbarWidget.App
             if (pushState)
             {
                 PushState();
+            }
+
+            if (selected)
+            {
+                _ = RefreshIndexSparksAsync();
             }
         }
 
@@ -952,7 +962,9 @@ namespace TaskbarWidget.App
         {
             if (IndexSecids.Contains(secid))
             {
-                return secid;
+                // 顶部指数不能直接当东财代码用：港股、美股指数在东财的代码不同（如 us.IXIC 对应 100.NDX），
+                // 否则腾讯取不到分时时，东财兜底对这些指数会取不到数据
+                return EastmoneyClient.ToKlineSecid(secid);
             }
 
             var item = _watchlist.Items.FirstOrDefault(i => i.Secid == secid);
@@ -975,24 +987,84 @@ namespace TaskbarWidget.App
         }
 
         /// <summary>
-        /// 刷新自选股的迷你走势。日常刷新只更新正在交易的市场，休市市场的走势不会变化，
-        /// 保留上一次的结果；强制刷新（启动、手动刷新、添加自选股）时更新全部。
+        /// 刷新迷你走势：自选股，加上已加入悬浮条轮播的顶部指数。日常刷新只更新所属市场正在交易的标的，
+        /// 休市市场的走势不会变化，保留上一次的结果；强制刷新（启动、手动刷新、添加自选股）时更新全部。
         /// </summary>
-        /// <param name="onlyTrading">true 表示只刷新所属市场正在交易的自选股。</param>
+        /// <param name="onlyTrading">true 表示只刷新所属市场正在交易的标的。</param>
         private async Task RefreshSparksAsync(bool onlyTrading)
         {
-            var all = _watchlist.Items.ToList();
-            if (all.Count == 0)
+            var secids = GetSparkSecids();
+            if (secids.Count == 0)
             {
                 _sparks.Clear();
                 return;
             }
 
-            var now = DateTime.Now;
-            var items = onlyTrading
-                ? all.Where(item => MarketHours.IsTrading(MarketHours.MarketOf(item.Secid), now)).ToList()
-                : all;
-            if (items.Count == 0)
+            if (onlyTrading)
+            {
+                var now = DateTime.Now;
+                secids = secids
+                    .Where(secid => MarketHours.IsTrading(MarketHours.MarketOf(secid), now))
+                    .ToList();
+            }
+
+            await FetchSparksAsync(secids).ConfigureAwait(true);
+
+            // 删除已移出自选股、也不再参与轮播的指数的走势。这里重新取一次列表，
+            // 避免把请求期间刚勾选轮播的指数的走势误删
+            var current = GetSparkSecids();
+            foreach (var stale in _sparks.Keys.Where(k => !current.Contains(k)).ToList())
+            {
+                _sparks.Remove(stale);
+            }
+        }
+
+        /// <summary>
+        /// 取需要迷你走势的全部标的：自选股，加上在悬浮条轮播中勾选的顶部指数。
+        /// </summary>
+        /// <returns>去重后的标的代码列表。</returns>
+        private List<string> GetSparkSecids()
+        {
+            return _watchlist.Items
+                .Select(item => item.Secid)
+                .Concat(LoadStripIndices())
+                .Distinct()
+                .ToList();
+        }
+
+        /// <summary>
+        /// 顶部指数加入轮播后立即补取它的迷你走势：只请求已加入轮播、但还没有走势数据的指数。
+        /// 行情定时器只在交易时段刷新，休市期间勾选轮播也要能马上显示最近一个交易日的走势。
+        /// </summary>
+        private async Task RefreshIndexSparksAsync()
+        {
+            try
+            {
+                var missing = LoadStripIndices()
+                    .Where(secid => !_sparks.ContainsKey(secid))
+                    .ToList();
+                if (missing.Count == 0)
+                {
+                    return;
+                }
+
+                await FetchSparksAsync(missing).ConfigureAwait(true);
+                SaveSparksCache();
+            }
+            catch (Exception ex)
+            {
+                AppPaths.Log("index sparks: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 向分时数据源请求指定标的的当日走势并写入迷你走势缓存；
+        /// 数据源返回的点数不足 2 个（没有当日分时数据）时保留原有的走势。
+        /// </summary>
+        /// <param name="secids">需要刷新的标的代码。</param>
+        private async Task FetchSparksAsync(List<string> secids)
+        {
+            if (secids.Count == 0)
             {
                 return;
             }
@@ -1001,21 +1073,21 @@ namespace TaskbarWidget.App
             var updated = new ConcurrentDictionary<string, Spark>();
             var limiter = new SemaphoreSlim(3);
 
-            var tasks = items.Select(async item =>
+            var tasks = secids.Select(async secid =>
             {
                 await limiter.WaitAsync().ConfigureAwait(false);
                 try
                 {
-                    var trends = await GetTrendsFromAnyAsync(item.Secid).ConfigureAwait(false);
+                    var trends = await GetTrendsFromAnyAsync(secid).ConfigureAwait(false);
                     if (trends.Points.Count >= 2)
                     {
                         var prevClose = trends.PrevClose;
-                        if (quotesBySecid.TryGetValue(item.Secid, out var quote) && quote.PrevClose > 0)
+                        if (quotesBySecid.TryGetValue(secid, out var quote) && quote.PrevClose > 0)
                         {
                             prevClose = quote.PrevClose;
                         }
 
-                        updated[item.Secid] = new Spark
+                        updated[secid] = new Spark
                         {
                             PrevClose = prevClose,
                             Points = Downsample(trends.Points, 40)
@@ -1024,7 +1096,7 @@ namespace TaskbarWidget.App
                 }
                 catch (Exception ex)
                 {
-                    AppPaths.Log("spark " + item.Secid + ": " + ex.Message);
+                    AppPaths.Log("spark " + secid + ": " + ex.Message);
                 }
                 finally
                 {
@@ -1037,11 +1109,6 @@ namespace TaskbarWidget.App
             foreach (var pair in updated)
             {
                 _sparks[pair.Key] = pair.Value;
-            }
-
-            foreach (var stale in _sparks.Keys.Where(k => all.All(i => i.Secid != k)).ToList())
-            {
-                _sparks.Remove(stale);
             }
         }
 
@@ -1296,6 +1363,9 @@ namespace TaskbarWidget.App
             PushState();
             Emit(new { type = "stocksCleared" });
             Toast("已清除所有股票数据");
+
+            // 上面的 _sparks.Clear() 连顶部指数的迷你走势一起清掉了，这里补回来，悬浮条上的指数才不会缺走势
+            _ = RefreshIndexSparksAsync();
         }
 
         private static void TryDelete(string path)

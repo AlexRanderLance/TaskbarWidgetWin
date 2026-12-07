@@ -250,7 +250,14 @@ namespace TaskbarWidget.App.Data
             return points;
         }
 
-        private static string ToKlineSecid(string secid)
+        /// <summary>
+        /// 把行情使用的标的代码换算成东方财富的代码。沪深标的两者相同；港股、美股在东财使用各自的市场编号；
+        /// 顶部指数中的港股、美股指数在东财归在 100 号市场下，代码也不同（如 us.IXIC 对应 100.NDX）。
+        /// 分时和 K 线接口共用这一换算。
+        /// </summary>
+        /// <param name="secid">行情使用的标的代码，如 1.600519、hk.00700、us.IXIC。</param>
+        /// <returns>东方财富的代码。</returns>
+        internal static string ToKlineSecid(string secid)
         {
             switch (secid)
             {
