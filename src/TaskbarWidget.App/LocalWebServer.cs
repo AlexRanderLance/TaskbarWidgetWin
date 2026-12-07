@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -214,7 +214,124 @@ namespace TaskbarWidget.App
                 return;
             }
 
+            // ------------------------------------------------ 网页写操作（仅供浏览器独立视图调用）
+
+            if (path.Equals("/api/refresh", StringComparison.OrdinalIgnoreCase))
+            {
+                _controller.RefreshForWeb();
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/search", StringComparison.OrdinalIgnoreCase))
+            {
+                var keyword = GetQueryValue(query, "query");
+                if (keyword.Length > 40)
+                {
+                    keyword = keyword.Substring(0, 40);
+                }
+
+                var items = await _controller.SearchForWebAsync(keyword).ConfigureAwait(false);
+                await WriteJsonAsync(stream, new { type = "searchResults", query = keyword, items })
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/add", StringComparison.OrdinalIgnoreCase))
+            {
+                var code = GetQueryValue(query, "code");
+                var name = GetQueryValue(query, "name");
+                var eastSecid = GetQueryValue(query, "eastSecid");
+                if (!IsSafeCode(code) || name.Length > 40 ||
+                    (eastSecid.Length > 0 && !IsSafeSecid(eastSecid)))
+                {
+                    await WriteJsonAsync(stream, new { ok = false, error = "bad params" }).ConfigureAwait(false);
+                    return;
+                }
+
+                _controller.AddStockForWeb(code, GetQueryInt(query, "market"), name, eastSecid,
+                    GetQueryBool(query, "isIndex"));
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/remove", StringComparison.OrdinalIgnoreCase))
+            {
+                var secid = GetQueryValue(query, "secid");
+                if (!IsSafeSecid(secid))
+                {
+                    await WriteJsonAsync(stream, new { ok = false, error = "bad secid" }).ConfigureAwait(false);
+                    return;
+                }
+
+                _controller.RemoveStockForWeb(secid);
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/move", StringComparison.OrdinalIgnoreCase))
+            {
+                var secid = GetQueryValue(query, "secid");
+                var dir = GetQueryInt(query, "dir");
+                if (!IsSafeSecid(secid) || (dir != -1 && dir != 1))
+                {
+                    await WriteJsonAsync(stream, new { ok = false, error = "bad params" }).ConfigureAwait(false);
+                    return;
+                }
+
+                _controller.MoveStockForWeb(secid, dir);
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/reorder", StringComparison.OrdinalIgnoreCase))
+            {
+                var secid = GetQueryValue(query, "secid");
+                var beforeSecid = GetQueryValue(query, "beforeSecid");
+                if (!IsSafeSecid(secid) || (beforeSecid.Length > 0 && !IsSafeSecid(beforeSecid)))
+                {
+                    await WriteJsonAsync(stream, new { ok = false, error = "bad params" }).ConfigureAwait(false);
+                    return;
+                }
+
+                _controller.ReorderStockForWeb(secid, beforeSecid);
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/strip", StringComparison.OrdinalIgnoreCase))
+            {
+                var secid = GetQueryValue(query, "secid");
+                if (!IsSafeSecid(secid))
+                {
+                    await WriteJsonAsync(stream, new { ok = false, error = "bad secid" }).ConfigureAwait(false);
+                    return;
+                }
+
+                _controller.SetStripSelectedForWeb(secid, GetQueryBool(query, "selected"));
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/strip-all", StringComparison.OrdinalIgnoreCase))
+            {
+                _controller.SetStripAllForWeb(GetQueryBool(query, "selected"));
+                await WriteJsonAsync(stream, new { ok = true }).ConfigureAwait(false);
+                return;
+            }
+
             await WriteAsync(stream, 404, "text/plain", Encoding.UTF8.GetBytes("Not Found")).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 以 JSON 返回一个对象（属性名转驼峰，与面板消息一致）。
+        /// </summary>
+        /// <param name="stream">响应流。</param>
+        /// <param name="payload">要序列化的对象。</param>
+        private static Task WriteJsonAsync(NetworkStream stream, object payload)
+        {
+            var json = JsonConvert.SerializeObject(payload, JsonDefaults.Settings);
+            return WriteAsync(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
         }
 
         private static async Task WriteFileAsync(NetworkStream stream, string name, string contentType)
@@ -272,6 +389,17 @@ namespace TaskbarWidget.App
             return string.Empty;
         }
 
+        private static int GetQueryInt(string query, string name)
+        {
+            return int.TryParse(GetQueryValue(query, name), out var value) ? value : 0;
+        }
+
+        private static bool GetQueryBool(string query, string name)
+        {
+            var value = GetQueryValue(query, name);
+            return value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsSafeSecid(string secid)
         {
             if (string.IsNullOrWhiteSpace(secid) || secid.Length > 24)
@@ -282,6 +410,29 @@ namespace TaskbarWidget.App
             foreach (var ch in secid)
             {
                 if (!char.IsLetterOrDigit(ch) && ch != '.')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 校验网页提交的证券代码：只允许字母、数字、点与短横线，长度不超过 20。
+        /// </summary>
+        /// <param name="code">证券代码。</param>
+        /// <returns>格式安全时返回 true。</returns>
+        private static bool IsSafeCode(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code) || code.Length > 20)
+            {
+                return false;
+            }
+
+            foreach (var ch in code)
+            {
+                if (!char.IsLetterOrDigit(ch) && ch != '.' && ch != '-')
                 {
                     return false;
                 }

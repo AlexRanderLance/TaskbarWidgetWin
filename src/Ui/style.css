@@ -1688,28 +1688,89 @@ body.web {
   overflow: auto;
 }
 
-body.web { background: #eef3f9; }
+body.web {
+  background:
+    radial-gradient(900px 460px at 82% -12%, rgba(94, 146, 255, 0.16) 0%, rgba(94, 146, 255, 0.04) 45%, transparent 70%),
+    radial-gradient(700px 420px at -10% 108%, rgba(52, 199, 164, 0.1) 0%, transparent 60%),
+    linear-gradient(180deg, #f8fafd 0%, #eef2f9 100%);
+  background-attachment: fixed;
+}
 
 body.web #app {
   width: 100%;
   max-width: none;
   height: auto;
+  min-height: 100vh;
   margin: 0;
   padding: 20px 24px 32px;
   overflow: visible;
 }
 
-.web-home { width: 100%; }
+.web-home {
+  width: 100%;
+  min-height: calc(100vh - 52px);
+  display: flex;
+  flex-direction: column;
+}
 
 .web-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   margin: 2px 0 12px;
 }
 
-.web-title { font-size: 18px; font-weight: 700; color: var(--text); }
+.web-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
 .web-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
+
+/* 与面板一致的四个工具按钮：刷新 / 涨幅排序 / 添加 / 管理悬浮窗 */
+.web-tools { display: flex; align-items: center; gap: 6px; }
+.web-tools .watch-tool { width: 30px; height: 30px; border-radius: 9px; }
+.web-tools .watch-tool .ic { width: 15px; height: 15px; }
+
+/* 三地市场开盘状态：与面板一致的三列胶囊 */
+.web-market { display: flex; margin-bottom: 12px; }
+.web-market .market-bar { width: 100%; max-width: 520px; gap: 8px; }
+.web-market .mkt { padding: 3px 10px; font-size: 11px; line-height: 16px; }
+
+/* 添加自选股：网页中的内联搜索面板 */
+.web-add {
+  margin-bottom: 14px;
+  padding: 12px 14px 8px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  border: 1px solid rgba(22, 34, 51, 0.07);
+  box-shadow: 0 8px 24px rgba(35, 55, 90, 0.06);
+}
+
+.web-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.web-add .search-box { display: flex; margin: 10px 0 0; }
+.web-add .search-results { margin: 8px 0 4px; max-height: 280px; }
+
+.web-foot {
+  margin-top: auto;
+  padding-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+}
 
 .web-index-bar {
   display: grid;
@@ -1735,10 +1796,18 @@ body.web #app {
 .web-index-bar .chip .px { font-size: 14px; }
 .web-index-bar .chip .pc { font-size: 11px; }
 
+/* 管理模式下的顶部指数：勾选轮播的卡片高亮，卡片本身不再打开详情 */
+.web-index-bar .chip.in-strip { background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.45); }
+.web-index-bar.managing .chip { cursor: default; }
+.web-index-bar.managing .chip:hover { background: #f6f9fd; border-color: rgba(17, 24, 39, 0.05); }
+.web-index-bar.managing .chip:active { transform: none; }
+
 .web-stock-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
+  flex: 1;
+  align-content: start;
 }
 
 .web-stock-card {
@@ -1758,6 +1827,10 @@ body.web #app {
 .web-stock-card:hover { border-color: rgba(59, 130, 246, 0.35); }
 .web-stock-card:active { transform: scale(0.998); }
 
+/* 管理模式下卡片可长按拖动排序，不再按压缩放 */
+.web-stock-card.manage { cursor: grab; }
+.web-stock-card.manage:active { transform: none; }
+
 .web-card-head {
   display: flex;
   align-items: baseline;
@@ -1765,7 +1838,19 @@ body.web #app {
   gap: 8px;
 }
 
+.web-card-head .strip-check { align-self: center; width: 17px; height: 17px; }
+
+.web-card-actions {
+  display: flex;
+  flex: none;
+  align-self: center;
+  gap: 3px;
+}
+
+.web-card-actions .mini-btn { width: 22px; height: 22px; }
+
 .web-name {
+  flex: 1;
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
@@ -1781,6 +1866,32 @@ body.web #app {
 .web-spark { height: 64px; min-height: 64px; }
 .web-spark .spark { width: 100%; height: 64px; }
 
+/* ---------- 网页卡片长按拖动排序 ---------- */
+
+/* 让位中的卡片平滑滑向新位置 */
+.web-reordering .web-stock-card { transition: transform 0.18s ease, border-color 0.15s ease; }
+
+/* 被拖动的原卡片留在网格中作为虚线落点占位 */
+.web-stock-card.web-drag-source {
+  border-style: dashed;
+  border-color: rgba(59, 130, 246, 0.5);
+  background: rgba(59, 130, 246, 0.05);
+  box-shadow: none;
+}
+
+.web-stock-card.web-drag-source > * { visibility: hidden; }
+
+/* 跟手的浮动卡片 */
+.web-drag-ghost {
+  position: fixed;
+  z-index: 30;
+  margin: 0;
+  pointer-events: none;
+  cursor: grabbing;
+  border-color: rgba(59, 130, 246, 0.45);
+  box-shadow: 0 22px 48px rgba(35, 55, 90, 0.24);
+}
+
 .web-empty {
   grid-column: 1 / -1;
   padding: 40px;
@@ -1792,9 +1903,12 @@ body.web #app {
 
 @media (max-width: 640px) {
   body.web #app { padding: 14px 12px 24px; }
+  .web-home { min-height: calc(100vh - 38px); }
+  .web-head { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
   .web-index-bar { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; padding: 8px; }
   .web-stock-grid { grid-template-columns: 1fr; gap: 10px; }
   .web-price { font-size: 20px; }
+  body.web .view-card { height: calc(100vh - 38px); }
 }
 
 body.web .card { width: 100%; }
@@ -1816,10 +1930,13 @@ body.web .stock-row { height: 52px; }
 
 body.web .indices { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 
+/* 二级视图（个股详情 / 自选股列表）占满整个窗口高度 */
 body.web .view-card {
   width: 100%;
-  height: auto;
-  min-height: 0;
+  height: calc(100vh - 52px);
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
 }
 
 body.web .view-head { padding: 16px 24px 8px; }
@@ -1827,7 +1944,10 @@ body.web .view-title { font-size: 20px; }
 body.web .view-sub { font-size: 12px; }
 body.web .view-actions .badge { font-size: 11px; }
 
+/* 详情正文占满卡片：价格与页签固定，图表伸展到剩余高度，统计栏贴底 */
 body.web .detail-body {
+  flex: 1;
+  min-height: 0;
   height: auto;
   padding: 2px 24px 20px;
 }
@@ -1842,7 +1962,9 @@ body.web .period-tab { height: 30px; font-size: 12px; }
 body.web .ma-legend { font-size: 11px; gap: 4px 10px; }
 
 body.web .detail-chart {
-  height: 440px;
+  flex: 1;
+  height: auto;
+  min-height: 200px;
   padding: 10px 8px 6px;
 }
 

@@ -565,29 +565,98 @@
     return getIndices().map(indexChip).join('');
   }
 
+  /**
+   * 渲染浏览器独立视图的自选股首页：三地市场开盘状态、8 个指数、自选股网格与工具按钮
+   * （刷新 / 涨幅排序 / 添加 / 管理），布局与面板股票页保持一致。
+   */
   function renderWebHome() {
-    const stocks = getStocks();
+    const all = getStocks();
+    const stocks = stocksForView(all);
     const chips = getIndices().map(indexChip).join('');
-    const cards = stocks.map(quote =>
-      '<div class="web-stock-card" data-secid="' + esc(quote.secid) + '">' +
-      '<div class="web-card-head"><span class="web-name">' + esc(quote.name) + '</span>' +
-      '<span class="web-code">' + esc(codeText(quote)) + '</span></div>' +
-      '<div class="web-price-row"><span class="web-price ' + trendClass(quote.changePercent) + '">' +
-      priceText(quote) + '</span><span class="web-change ' + trendClass(quote.changePercent) + '">' +
-      pctFor(quote) + '</span></div>' +
-      '<div class="web-spark">' + sparkSvg(state.sparks[quote.secid]) + '</div>' +
-      '</div>'
-    ).join('');
+    const sort = sortState();
+    // 轮播计数包含自选股与顶部 8 个指数中勾选了轮播的
+    const stripCount = all.filter(quote => isStripSelected(quote.secid)).length +
+      INDEX_ORDER.filter(secid => isStripSelected(secid)).length;
+
+    const cards = stocks.map(quote => {
+      const check = manageMode ? stripCheckHtml(quote.secid) : '';
+      const actions = manageMode
+        ? '<div class="web-card-actions">' +
+          '<button class="mini-btn" data-action="up" title="上移">↑</button>' +
+          '<button class="mini-btn" data-action="down" title="下移">↓</button>' +
+          '<button class="mini-btn danger" data-action="remove" title="删除">×</button>' +
+          '</div>'
+        : '';
+      return '<div class="web-stock-card' + (manageMode ? ' manage' : '') +
+        '" data-secid="' + esc(quote.secid) + '">' +
+        '<div class="web-card-head">' + check +
+        '<span class="web-name">' + esc(quote.name) + '</span>' +
+        '<span class="web-code">' + esc(codeText(quote)) + '</span>' + actions +
+        '</div>' +
+        '<div class="web-price-row"><span class="web-price ' + trendClass(quote.changePercent) + '">' +
+        priceText(quote) + '</span><span class="web-change ' + trendClass(quote.changePercent) + '">' +
+        pctFor(quote) + '</span></div>' +
+        '<div class="web-spark">' + sparkSvg(state.sparks[quote.secid]) + '</div>' +
+        '</div>';
+    }).join('');
+
+    const marketBar = marketBarHtml();
+
+    let footLeft = state.updatedAt ? '<span>更新 ' + timeText(state.updatedAt) + '</span>' : '<span></span>';
+    let footRight;
+    if (manageMode) {
+      footLeft = '<div class="strip-bulk">' +
+        '<span class="foot-label">悬浮条</span>' +
+        '<button type="button" class="foot-btn" id="stripAllBtn" title="全部加入悬浮条轮播">全选</button>' +
+        '<button type="button" class="foot-btn" id="stripNoneBtn" title="全部移出悬浮条轮播">全不选</button></div>';
+      footRight = '<span>勾选轮播 · 长按拖动排序 · ↑↓ 移动 · × 删除</span>';
+    } else if (sort.label) {
+      footRight = '<span>共 ' + stocks.length + ' 只 · ' + sort.label + '</span>';
+    } else {
+      footRight = '<span>共 ' + stocks.length + ' 只</span>';
+    }
+
+    const addPanel = searchOpen
+      ? '<div class="web-add">' +
+        '<div class="web-add-head"><span>添加自选股</span>' +
+        '<button type="button" class="watch-tool" id="addClose" title="关闭">×</button></div>' +
+        '<div class="search-box open"><input class="search-input" id="searchInput" maxlength="24" ' +
+        'placeholder="代码 / 名称，支持 A股、ETF、指数、港股、美股" value="' + esc(searchQuery) + '"></div>' +
+        '<div class="search-results' + (searchQuery ? ' open' : '') + '">' +
+        searchResultsHtml() + '</div></div>'
+      : '';
 
     app.innerHTML =
-      '<div class="web-home">' +
-      '<div class="web-head"><div><div class="web-title">自选股</div>' +
-      '<div class="web-sub">共 ' + stocks.length + ' 只' +
-      (state.updatedAt ? ' · 更新 ' + timeText(state.updatedAt) : '') + '</div></div></div>' +
-      '<section class="web-index-bar">' + chips + '</section>' +
+      '<div class="web-home' + (manageMode ? ' manage' : '') + '">' +
+      '<div class="web-head">' +
+      '<div><div class="web-title">自选股' +
+      (manageMode
+        ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' +
+          (all.length + INDEX_ORDER.length) + '</span>'
+        : '') +
+      '</div><div class="web-sub">共 ' + all.length + ' 只' +
+      (state.updatedAt ? ' · 更新 ' + timeText(state.updatedAt) : '') + '</div></div>' +
+      '<div class="web-tools">' +
+      '<button class="watch-tool' + (refreshing ? ' busy' : '') + '" id="refreshTool" title="' +
+      (refreshing ? '刷新中…' : '刷新股价') + '"' + (refreshing ? ' disabled' : '') + '>' +
+      icon('refresh') + '</button>' +
+      '<button class="watch-tool' + (manageMode || sortMode === 'none' ? '' : ' active') + '" id="sortBtn"' +
+      (manageMode ? ' disabled title="管理模式按自选顺序显示"' : ' title="' + sort.title + '"') + '>' +
+      icon(sort.icon) + '</button>' +
+      '<button class="watch-tool" id="addBtn" title="添加自选股">' + icon('plus') + '</button>' +
+      '<button class="watch-tool' + (manageMode ? ' active' : '') + '" id="manageBtn" title="' +
+      (manageMode ? '完成管理' : '管理悬浮窗') + '">' + icon(manageMode ? 'check' : 'menu') + '</button>' +
+      '</div></div>' +
+      (marketBar ? '<div class="web-market">' + marketBar + '</div>' : '') +
+      addPanel +
+      '<section class="web-index-bar' + (manageMode ? ' managing' : '') + '">' + chips + '</section>' +
       '<div class="web-stock-grid">' +
-      (cards || '<div class="web-empty">暂无自选股，请在托盘面板中添加</div>') +
-      '</div></div>';
+      (cards || '<div class="web-empty">' +
+        (manageMode ? '暂无自选股' : '暂无自选股，点击右上角 ＋ 添加股票') + '</div>') +
+      '</div>' +
+      '<div class="web-foot">' + footLeft + footRight + '</div>' +
+      '</div>';
+    bindSearch();
   }
 
   /**
@@ -689,9 +758,10 @@
 
   /**
    * 手动刷新全部行情：通知主机强制刷新指数与自选股行情，等待期间按钮显示为刷新中。
+   * 浏览器独立视图通过本地 Web 服务的 /api/refresh 触发同样的刷新。
    */
   function requestRefresh() {
-    if (!host || refreshing) return;
+    if (refreshing || (!host && !webMode)) return;
     setRefreshing(true);
     bridge.post({ type: 'refresh' });
   }
@@ -2630,7 +2700,7 @@
 
       const action = event.target.closest('[data-action]');
       if (action) {
-        const row = action.closest('.stock-row');
+        const row = action.closest('.stock-row') || action.closest('.web-stock-card');
         if (row) {
           const secid = row.dataset.secid;
           if (action.dataset.action === 'remove') bridge.post({ type: 'removeStock', secid });
@@ -2657,7 +2727,8 @@
 
       const webCard = event.target.closest('.web-stock-card[data-secid]');
       if (webCard) {
-        openDetail(webCard.dataset.secid);
+        // 管理模式与拖动排序后不打开详情
+        if (!manageMode) openDetail(webCard.dataset.secid);
         return;
       }
       return;
@@ -3003,11 +3074,264 @@
   document.addEventListener('lostpointercapture', cancelRowDrag);
   window.addEventListener('blur', () => cancelRowDrag());
 
+  // ---------------------------------------------------------------- web card drag sort
+
+  // 浏览器独立视图的长按门槛与拖动状态
+  const WEB_DRAG_HOLD = 250;
+  const WEB_DRAG_SLOP = 5;
+
+  let webDrag = null;
+
+  /**
+   * 读取网页自选股网格的几何信息：卡片相对网格的位置、列数、横纵间距。
+   * @returns {object|null} 网格信息；卡片不足 2 个或找不到网格时返回 null。
+   */
+  function webGridMetrics() {
+    const grid = document.querySelector('.web-stock-grid');
+    if (!grid) return null;
+    const cards = Array.from(grid.querySelectorAll('.web-stock-card[data-secid]'));
+    if (cards.length < 2) return null;
+
+    const gridRect = grid.getBoundingClientRect();
+    const rects = cards.map(el => {
+      const rect = el.getBoundingClientRect();
+      return { el, x: rect.left - gridRect.left, y: rect.top - gridRect.top };
+    });
+
+    // 第一行卡片数即列数；只有一列 / 一行时用卡片尺寸加间距近似
+    const firstY = rects[0].y;
+    let cols = 1;
+    while (cols < rects.length && Math.abs(rects[cols].y - firstY) < 1) cols++;
+    const pitchX = cols > 1 ? rects[1].x - rects[0].x : rects[0].el.offsetWidth + 14;
+    const pitchY = rects.length > cols ? rects[cols].y - rects[0].y : rects[0].el.offsetHeight + 14;
+
+    return { grid, gridRect, rects, cols, pitchX, pitchY };
+  }
+
+  /**
+   * 进入网页卡片拖动：原卡片留作落点占位，创建跟手的浮动卡片，其余卡片准备让位。
+   */
+  function beginWebCardDrag() {
+    const drag = webDrag;
+    if (!drag || drag.phase !== 'pending') return;
+    clearTimeout(drag.holdTimer);
+
+    const metrics = webGridMetrics();
+    if (!metrics) {
+      webDrag = null;
+      return;
+    }
+
+    const index = metrics.rects.findIndex(item => item.el === drag.card);
+    if (index < 0) {
+      webDrag = null;
+      return;
+    }
+
+    const rect = drag.card.getBoundingClientRect();
+    drag.phase = 'drag';
+    drag.metrics = metrics;
+    drag.startIndex = index;
+    drag.slot = index;
+
+    drag.card.classList.add('web-drag-source');
+    metrics.grid.classList.add('web-reordering');
+
+    const ghost = drag.card.cloneNode(true);
+    ghost.classList.add('web-drag-ghost');
+    ghost.style.width = rect.width + 'px';
+    ghost.style.left = rect.left + 'px';
+    ghost.style.top = rect.top + 'px';
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+  }
+
+  /**
+   * 拖动中的逐次更新：浮动卡片跟随指针，按指针所在行列计算落点，让其余卡片平移到新位置。
+   * @param {number} clientX 指针横坐标。
+   * @param {number} clientY 指针纵坐标。
+   */
+  function updateWebCardDrag(clientX, clientY) {
+    const drag = webDrag;
+    if (!drag || drag.phase !== 'drag' || !drag.ghost) return;
+
+    const metrics = drag.metrics;
+    drag.ghost.style.transform = 'translate(' + (clientX - drag.startX).toFixed(1) + 'px,' +
+      (clientY - drag.startY).toFixed(1) + 'px) scale(1.02)';
+
+    // 指针所在行列 → 落点序号；最后一行之后的空白归入末尾
+    const first = metrics.rects[0];
+    const localX = clientX - metrics.gridRect.left - first.x;
+    const localY = clientY - metrics.gridRect.top - first.y;
+    const col = Math.max(0, Math.min(metrics.cols - 1, Math.floor(localX / metrics.pitchX)));
+    const row = Math.max(0, Math.floor(localY / metrics.pitchY));
+    const slot = Math.max(0, Math.min(metrics.rects.length - 1, row * metrics.cols + col));
+    drag.slot = slot;
+
+    // 让位：原位置与落点之间的卡片整体前移或后移一格
+    metrics.rects.forEach((item, index) => {
+      if (index === drag.startIndex) return;
+      let target = index;
+      if (index < drag.startIndex && index >= slot) target = index + 1;
+      else if (index > drag.startIndex && index <= slot) target = index - 1;
+      const dx = (target % metrics.cols) * metrics.pitchX - item.x;
+      const dy = Math.floor(target / metrics.cols) * metrics.pitchY - item.y;
+      item.el.style.transform = dx || dy
+        ? 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)'
+        : '';
+    });
+  }
+
+  /**
+   * 结束网页卡片拖动：恢复卡片样式；未取消且落点变化时更新本地顺序并写回主程序。
+   * @param {boolean} cancelled 是否取消（放回原位，不提交顺序）。
+   */
+  function finishWebCardDrag(cancelled) {
+    const drag = webDrag;
+    if (!drag) return;
+    webDrag = null;
+    clearTimeout(drag.holdTimer);
+
+    const wasDragging = drag.phase === 'drag';
+    if (drag.ghost) {
+      drag.ghost.remove();
+      drag.ghost = null;
+    }
+    drag.card.classList.remove('web-drag-source');
+    if (drag.metrics) {
+      drag.metrics.grid.classList.remove('web-reordering');
+      drag.metrics.rects.forEach(item => { item.el.style.transform = ''; });
+    }
+
+    // 拖动结束后浏览器会补发一次 click，需拦截以免打开详情
+    if (wasDragging) {
+      suppressRowClick = true;
+      setTimeout(() => { suppressRowClick = false; }, 350);
+    }
+
+    const moved = !cancelled && wasDragging && drag.slot !== drag.startIndex;
+    if (moved) {
+      // 构造拖动后的顺序，取拖动项之后的一项作为 beforeSecid
+      const order = drag.metrics.rects.map(item => item.el);
+      const next = [];
+      order.forEach((el, index) => {
+        if (index === drag.startIndex) return;
+        let target = index;
+        if (index < drag.startIndex && index >= drag.slot) target = index + 1;
+        else if (index > drag.startIndex && index <= drag.slot) target = index - 1;
+        next[target] = el;
+      });
+      next[drag.slot] = drag.card;
+      const before = next[drag.slot + 1] ? next[drag.slot + 1].dataset.secid : '';
+
+      // 先更新本地顺序立即生效，再写回主程序；写回失败时下一次轮询会恢复真实顺序
+      reorderWatchlistLocal(drag.secid, before);
+      renderHome();
+      bridge.post({ type: 'reorderStock', secid: drag.secid, beforeSecid: before });
+      return;
+    }
+
+    renderHome();
+  }
+
+  /**
+   * 取消网页卡片拖动：尚未抬起时直接丢弃，拖动中则放回原位。
+   * @param {Event} [event] 触发取消的指针事件；指针不匹配时忽略。
+   */
+  function cancelWebCardDrag(event) {
+    const drag = webDrag;
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    if (drag.phase === 'pending') {
+      clearTimeout(drag.holdTimer);
+      webDrag = null;
+      return;
+    }
+    finishWebCardDrag(true);
+  }
+
+  /**
+   * 按网页拖动的结果调整本地自选股顺序，使重绘结果立即与目标位置一致。
+   * @param {string} secid 被拖动的标的标识。
+   * @param {string} beforeSecid 目标位置之后紧邻的标的标识，空串表示移到末尾。
+   */
+  function reorderWatchlistLocal(secid, beforeSecid) {
+    const items = state.watchlist.slice();
+    const from = items.findIndex(item => watchSecid(item) === secid);
+    if (from < 0) return;
+
+    const item = items.splice(from, 1)[0];
+    const to = beforeSecid ? items.findIndex(entry => watchSecid(entry) === beforeSecid) : -1;
+    if (to < 0) items.push(item);
+    else items.splice(to, 0, item);
+    state.watchlist = items;
+  }
+
+  document.addEventListener('pointerdown', event => {
+    if (!webMode || view !== 'home' || tab !== 'stock' || event.button !== 0 || webDrag) return;
+    // 涨幅排序视图下卡片位置由涨跌幅决定，不启动拖动
+    if (sortMode !== 'none') return;
+    if (event.target.closest('button')) return;
+    const card = event.target.closest('.web-stock-card[data-secid]');
+    if (!card) return;
+
+    webDrag = {
+      phase: 'pending',
+      card,
+      secid: card.dataset.secid,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY
+    };
+    try {
+      // 捕获指针：拖出卡片范围后仍能持续收到移动与松开事件
+      card.setPointerCapture(event.pointerId);
+    } catch {
+      // 指针已释放时忽略
+    }
+    webDrag.holdTimer = setTimeout(() => {
+      if (webDrag && webDrag.phase === 'pending') beginWebCardDrag();
+    }, WEB_DRAG_HOLD);
+  });
+
+  document.addEventListener('pointermove', event => {
+    const drag = webDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (drag.phase === 'pending') {
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (Math.sqrt(dx * dx + dy * dy) < WEB_DRAG_SLOP) return;
+      beginWebCardDrag();
+    }
+    if (drag.phase === 'drag') updateWebCardDrag(event.clientX, event.clientY);
+  });
+
+  document.addEventListener('pointerup', event => {
+    const drag = webDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (drag.phase === 'pending') {
+      clearTimeout(drag.holdTimer);
+      webDrag = null;
+      return;
+    }
+    finishWebCardDrag(false);
+  });
+
+  document.addEventListener('pointercancel', cancelWebCardDrag);
+  document.addEventListener('lostpointercapture', cancelWebCardDrag);
+  window.addEventListener('blur', () => cancelWebCardDrag());
+  window.addEventListener('resize', () => {
+    if (webDrag) cancelWebCardDrag();
+  });
+
   // Esc 逐层退出：取消拖动 → 二级视图 → 添加面板 → 清空确认 → 剪贴板搜索 → 关闭面板
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (rowDrag && rowDrag.phase === 'drag') {
       endRowDrag(true);
+      return;
+    }
+    if (webDrag && webDrag.phase === 'drag') {
+      finishWebCardDrag(true);
       return;
     }
     if (view !== 'home') goBack();
@@ -3136,12 +3460,15 @@
       if (view === 'home') {
         // 天气页仅在天气数据更新时重绘；剪贴板页不随行情推送重绘
         if (tab === 'stock') {
+          // 网页的添加面板打开时不重绘，避免轮询刷新打断输入
+          if (webMode && searchOpen) return;
           // 拖动排序进行中：等动画结束再重绘，避免打断拖动
-          if (rowDrag && rowDrag.phase !== 'pending') {
+          if ((rowDrag && rowDrag.phase !== 'pending') || (webDrag && webDrag.phase !== 'pending')) {
             stateDirty = true;
             return;
           }
           if (rowDrag) cancelRowDrag();
+          if (webDrag) cancelWebCardDrag();
           renderHome();
         } else if (tab === 'weather' && (state.weather ? state.weather.updatedAt : null) !== previousWeatherAt) {
           renderHome();
@@ -3294,12 +3621,58 @@
     }
   }
 
+  /**
+   * 浏览器独立视图的证券检索：把本地 Web 服务的检索结果按主机消息的格式送回页面。
+   * @param {string} query 代码或名称关键字。
+   */
+  async function fetchWebSearch(query) {
+    try {
+      const response = await fetch('/api/search?query=' + encodeURIComponent(query || ''), { cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json();
+      onHostMessage(Object.assign({}, data, { type: 'searchResults' }));
+    } catch {
+      // ignore network errors
+    }
+  }
+
+  /**
+   * 拼装带查询参数的本地 Web 服务地址。
+   * @param {string} path 接口路径，如 /api/add。
+   * @param {object} params 查询参数，值为 null / undefined 的项会被忽略。
+   * @returns {string} 完整地址。
+   */
+  function webQuery(path, params) {
+    const pairs = Object.keys(params || {})
+      .filter(key => params[key] !== undefined && params[key] !== null)
+      .map(key => encodeURIComponent(key) + '=' + encodeURIComponent(params[key]));
+    return path + (pairs.length ? '?' + pairs.join('&') : '');
+  }
+
+  /**
+   * 调用本地 Web 服务的写操作，并随后拉取最新状态（写入在主程序中执行，需要短暂等待）。
+   * @param {string} path 接口路径。
+   * @param {object} params 查询参数。
+   */
+  function webCommand(path, params) {
+    fetch(webQuery(path, params), { cache: 'no-store' }).catch(() => {});
+    setTimeout(fetchWebState, 300);
+    setTimeout(fetchWebState, 1200);
+    setTimeout(fetchWebState, 3000);
+  }
+
   function handleWebRequest(message) {
     if (!message || !message.type) return;
     switch (message.type) {
       case 'ready':
-      case 'refresh':
         fetchWebState();
+        break;
+      case 'refresh':
+        fetch('/api/refresh', { cache: 'no-store' }).catch(() => {});
+        fetchWebState();
+        setTimeout(fetchWebState, 1500);
+        setTimeout(fetchWebState, 4000);
+        setTimeout(fetchWebState, 8000);
         break;
       case 'openDetail':
       case 'loadKline':
@@ -3309,15 +3682,44 @@
         stopWebMinutePolling();
         break;
       case 'search':
-        onHostMessage({ type: 'searchResults', query: message.query, items: [] });
+        fetchWebSearch(message.query);
         break;
       case 'addStock':
+        webCommand('/api/add', {
+          code: message.code,
+          market: message.market == null ? -1 : message.market,
+          name: message.name || '',
+          eastSecid: message.eastSecid || '',
+          isIndex: message.isIndex ? 1 : 0
+        });
+        break;
       case 'removeStock':
+        webCommand('/api/remove', { secid: message.secid });
+        break;
       case 'moveStock':
-        showToast('请在桌面端管理自选股');
+        webCommand('/api/move', { secid: message.secid, dir: message.dir });
+        break;
+      case 'reorderStock':
+        webCommand('/api/reorder', { secid: message.secid, beforeSecid: message.beforeSecid || '' });
+        break;
+      case 'setStrip':
+        webCommand('/api/strip', { secid: message.secid, selected: message.selected ? 1 : 0 });
+        break;
+      case 'setStripAll':
+        webCommand('/api/strip-all', { selected: message.selected ? 1 : 0 });
         break;
     }
   }
+
+  // 浏览器窗口尺寸变化：详情页图表按新的窗口尺寸重绘
+  let webResizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (!webMode) return;
+    clearTimeout(webResizeTimer);
+    webResizeTimer = setTimeout(() => {
+      if (view === 'detail' && chartPoints.length) drawDetailChart();
+    }, 120);
+  });
 
   // ---------------------------------------------------------------- preview / boot
 

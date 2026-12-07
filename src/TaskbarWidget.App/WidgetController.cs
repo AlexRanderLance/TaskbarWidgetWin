@@ -365,6 +365,130 @@ namespace TaskbarWidget.App
             }
         }
 
+        // ---------------------------------------------------------------- 浏览器独立视图接口
+
+        /// <summary>
+        /// 网页检索证券（结果只返回给浏览器，不推送到面板）：与面板检索规则一致，
+        /// 标记出已经在顶部指数列表中的指数，这些指数不能再加入自选股。
+        /// </summary>
+        /// <param name="query">代码或名称关键字。</param>
+        /// <returns>检索结果列表；检索失败时返回空列表。</returns>
+        public async Task<List<SearchItem>> SearchForWebAsync(string query)
+        {
+            try
+            {
+                var items = await _eastmoney.SearchAsync(query ?? string.Empty, CancellationToken.None)
+                    .ConfigureAwait(false);
+                foreach (var item in items.Where(item => item.IsIndex))
+                {
+                    item.InTopIndexList = IndexSecids.Contains(item.Market + "." + item.Code) ||
+                                          TopIndexEastSecids.Contains(item.EastSecid);
+                }
+
+                return items;
+            }
+            catch (Exception ex)
+            {
+                AppPaths.Log("web search: " + ex.Message);
+                return new List<SearchItem>();
+            }
+        }
+
+        /// <summary>
+        /// 网页添加自选股：在 UI 线程上执行，添加成功后向面板推送状态。
+        /// </summary>
+        /// <param name="code">证券代码。</param>
+        /// <param name="market">市场：0 深市、1 沪市、2 港股、3 美股；为负数时按代码格式推断。</param>
+        /// <param name="name">名称，可以留空。</param>
+        /// <param name="eastSecid">东方财富的代码，可以留空。</param>
+        /// <param name="isIndex">是否为指数。</param>
+        public void AddStockForWeb(string code, int market, string name, string eastSecid, bool isIndex)
+        {
+            RunOnUiThread(() => _ = AddStockAsync(code, market, name, eastSecid, isIndex));
+        }
+
+        /// <summary>
+        /// 网页删除自选股。
+        /// </summary>
+        /// <param name="secid">标的标识。</param>
+        public void RemoveStockForWeb(string secid)
+        {
+            RunOnUiThread(() => RemoveStock(secid));
+        }
+
+        /// <summary>
+        /// 网页上移 / 下移自选股。
+        /// </summary>
+        /// <param name="secid">标的标识。</param>
+        /// <param name="dir">-1 上移，1 下移。</param>
+        public void MoveStockForWeb(string secid, int dir)
+        {
+            RunOnUiThread(() => MoveStock(secid, dir));
+        }
+
+        /// <summary>
+        /// 网页长按拖动排序：把标的移动到 beforeSecid 之前，空串表示移到末尾。
+        /// </summary>
+        /// <param name="secid">标的标识。</param>
+        /// <param name="beforeSecid">目标位置之后紧邻的标的标识。</param>
+        public void ReorderStockForWeb(string secid, string beforeSecid)
+        {
+            RunOnUiThread(() => ReorderStock(secid, beforeSecid));
+        }
+
+        /// <summary>
+        /// 网页勾选 / 取消一个个股或顶部指数的悬浮条轮播。
+        /// </summary>
+        /// <param name="secid">标的标识。</param>
+        /// <param name="selected">true 表示参与轮播。</param>
+        public void SetStripSelectedForWeb(string secid, bool selected)
+        {
+            RunOnUiThread(() => SetStripSelected(secid, selected));
+        }
+
+        /// <summary>
+        /// 网页全部加入 / 移出悬浮条轮播（自选股与顶部指数）。
+        /// </summary>
+        /// <param name="selected">true 为全选，false 为全不选。</param>
+        public void SetStripAllForWeb(bool selected)
+        {
+            RunOnUiThread(() =>
+            {
+                _watchlist.SetAllStripSelected(selected);
+                SetAllIndicesStripSelected(selected, false);
+                WriteStrip();
+                PushState();
+            });
+        }
+
+        /// <summary>
+        /// 网页手动刷新：强制刷新指数与自选股行情、天气；调用方随后自行拉取最新状态。
+        /// </summary>
+        public void RefreshForWeb()
+        {
+            RunOnUiThread(() =>
+            {
+                _ = RefreshQuotesAsync(true);
+                _ = RefreshWeatherAsync(true);
+            });
+        }
+
+        /// <summary>
+        /// 在 UI 线程上执行操作；当前已在 UI 线程时直接执行。
+        /// </summary>
+        /// <param name="action">要执行的操作。</param>
+        private void RunOnUiThread(Action action)
+        {
+            if (_dispatcher.CheckAccess())
+            {
+                action();
+            }
+            else
+            {
+                _dispatcher.Invoke(action);
+            }
+        }
+
         /// <summary>
         /// 向面板推送一次剪贴板历史数据包。
         /// </summary>
