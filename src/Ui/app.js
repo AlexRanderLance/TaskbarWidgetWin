@@ -471,8 +471,11 @@
       const start = line[0];
       const end = line[line.length - 1];
       const edge = ' ' + baseline.toFixed(1);
-      return 'M' + start[0].toFixed(1) + edge + ' ' + toLine(line) +
-        ' L' + end[0].toFixed(1) + edge + ' Z';
+      // 曲线 → 终点垂直落到基准线 → 沿基准线回到起点 → 闭合，
+      // 底部必须是水平的基准线，不能直接连到曲线起点
+      return toLine(line) +
+        ' L' + end[0].toFixed(1) + edge +
+        ' L' + start[0].toFixed(1) + edge + ' Z';
     };
 
     return {
@@ -500,7 +503,7 @@
 
   function sparkSvg(spark) {
     const empty = '<svg class="spark" viewBox="0 0 160 40" preserveAspectRatio="none">' +
-      '<line x1="0" y1="20" x2="160" y2="20" stroke="rgba(17,24,39,.14)" stroke-dasharray="3 4"/></svg>';
+      '<line x1="0" y1="20" x2="160" y2="20" stroke="rgba(55,65,81,.5)" stroke-dasharray="3 4"/></svg>';
     if (!spark || !Array.isArray(spark.points) || spark.points.length < 2) return empty;
 
     const points = spark.points.map(Number).filter(Number.isFinite);
@@ -522,7 +525,7 @@
     return '<svg class="spark" viewBox="0 0 160 40" preserveAspectRatio="none">' +
       '<defs>' + splitGradientDefs(gradientId) + '</defs>' +
       '<line x1="0" y1="' + y(base).toFixed(1) + '" x2="160" y2="' + y(base).toFixed(1) +
-      '" stroke="rgba(17,24,39,.12)" stroke-dasharray="3 4"/>' +
+      '" stroke="rgba(55,65,81,.5)" stroke-dasharray="3 4"/>' +
       '<path d="' + parts.upArea + '" fill="url(#' + gradientId + 'u)"/>' +
       '<path d="' + parts.downArea + '" fill="url(#' + gradientId + 'd)"/>' +
       '<path d="' + parts.down + '" fill="none" stroke="#0f9d67" stroke-width="1.6" ' +
@@ -629,11 +632,13 @@
     app.innerHTML =
       '<div class="web-home' + (manageMode ? ' manage' : '') + '">' +
       '<div class="web-head">' +
-      '<div><div class="web-title">自选股' +
+      '<div class="web-head-main">' +
+      '<div class="web-title"><span>自选股</span>' +
       (manageMode
         ? '<span class="strip-count' + (stripCount ? '' : ' none') + '">轮播 ' + stripCount + ' / ' +
           (all.length + INDEX_ORDER.length) + '</span>'
         : '') +
+      (marketBar ? '<div class="web-market">' + marketBar + '</div>' : '') +
       '</div><div class="web-sub">共 ' + all.length + ' 只' +
       (state.updatedAt ? ' · 更新 ' + timeText(state.updatedAt) : '') + '</div></div>' +
       '<div class="web-tools">' +
@@ -647,7 +652,6 @@
       '<button class="watch-tool' + (manageMode ? ' active' : '') + '" id="manageBtn" title="' +
       (manageMode ? '完成管理' : '管理悬浮窗') + '">' + icon(manageMode ? 'check' : 'menu') + '</button>' +
       '</div></div>' +
-      (marketBar ? '<div class="web-market">' + marketBar + '</div>' : '') +
       addPanel +
       '<section class="web-index-bar' + (manageMode ? ' managing' : '') + '">' + chips + '</section>' +
       '<div class="web-stock-grid">' +
@@ -2007,7 +2011,7 @@
     const padRight = 46;
     const padTop = 12;
     const padBottom = 20;
-    const minuteStroke = webMode ? 1.1 : 1.4;
+    const minuteStroke = webMode ? 1.8 : 1.4;
 
     const base = Number(prevClose) > 0 ? Number(prevClose) : values[0];
     let min = Math.min(...values, base);
@@ -2039,11 +2043,25 @@
         '" fill="#7c8698" font-size="10">' + value.toFixed(2) + '</text>';
     }).join('');
 
+    // 最新价圆点：所属市场仍在交易（含竞价、盘前盘后）时加呼吸光点，表示价格还在变化
+    const lastIndex = points.length - 1;
+    const lastX = x(lastIndex).toFixed(1);
+    const lastY = y(values[lastIndex]).toFixed(1);
+    const lastColor = values[lastIndex] >= base ? '#e14b4b' : '#0f9d67';
+    const market = marketOf(detailSecid);
+    const live = !!market && market.phase !== 'closed';
+    const liveDot = live
+      ? '<circle class="minute-pulse" cx="' + lastX + '" cy="' + lastY +
+        '" r="4" fill="none" stroke="' + lastColor + '" stroke-width="1.4"/>' +
+        '<circle class="minute-dot" cx="' + lastX + '" cy="' + lastY +
+        '" r="2.6" fill="' + lastColor + '" style="filter:drop-shadow(0 0 3px ' + lastColor + ')"/>'
+      : '<circle cx="' + lastX + '" cy="' + lastY + '" r="2.2" fill="' + lastColor + '"/>';
+
     return '<svg viewBox="0 0 ' + width + ' ' + height + '">' +
       '<defs>' + splitGradientDefs(gradientId) + '</defs>' +
       grid +
       '<line x1="' + padLeft + '" y1="' + y(base).toFixed(1) + '" x2="' + (width - padRight) +
-      '" y2="' + y(base).toFixed(1) + '" stroke="rgba(17,24,39,.28)" stroke-dasharray="4 5"/>' +
+      '" y2="' + y(base).toFixed(1) + '" stroke="rgba(55,65,81,.62)" stroke-dasharray="4 5"/>' +
       '<path d="' + parts.upArea + '" fill="url(#' + gradientId + 'u)"/>' +
       '<path d="' + parts.downArea + '" fill="url(#' + gradientId + 'd)"/>' +
       '<path d="' + parts.down + '" fill="none" stroke="#0f9d67" stroke-width="' + minuteStroke +
@@ -2055,6 +2073,7 @@
       esc(points[0].time || '') + '</text>' +
       '<text x="' + (width - padRight) + '" y="' + (height - 5) +
       '" text-anchor="end" fill="#7c8698" font-size="10">' + esc(points[points.length - 1].time || '') + '</text>' +
+      liveDot +
       '</svg>';
   }
 
@@ -3585,6 +3604,29 @@
     }
   }
 
+  let webEvents = null;
+
+  /**
+   * 建立与本地服务的 SSE 长连接：桌面端刷新行情或操作后把状态推送给网页，
+   * 网页据此重绘，不再按固定间隔轮询；连接断开时浏览器会自动重连。
+   */
+  function startWebEvents() {
+    if (webEvents || typeof EventSource === 'undefined') return;
+    try {
+      webEvents = new EventSource('/api/events');
+      webEvents.onmessage = event => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data && data.type === 'state') onHostMessage(data);
+        } catch {
+          // ignore malformed frames
+        }
+      };
+    } catch {
+      webEvents = null;
+    }
+  }
+
   async function fetchWebMinute(secid) {
     try {
       const response = await fetch('/api/minute?secid=' + encodeURIComponent(secid), { cache: 'no-store' });
@@ -3603,7 +3645,8 @@
     if (period === 'minute') {
       stopWebMinutePolling();
       await fetchWebMinute(secid);
-      webMinuteTimer = setInterval(() => fetchWebMinute(secid), 5000);
+      // 与面板内嵌分时保持一致，同为 2 秒刷新
+      webMinuteTimer = setInterval(() => fetchWebMinute(secid), 2000);
       return;
     }
 
@@ -3656,9 +3699,8 @@
    */
   function webCommand(path, params) {
     fetch(webQuery(path, params), { cache: 'no-store' }).catch(() => {});
-    setTimeout(fetchWebState, 300);
+    // 写入在主程序中异步完成，SSE 会推送最新状态；这里保留一次拉取作为兜底
     setTimeout(fetchWebState, 1200);
-    setTimeout(fetchWebState, 3000);
   }
 
   function handleWebRequest(message) {
@@ -3904,7 +3946,14 @@
   } else if (webMode) {
     renderHome();
     fetchWebState();
-    setInterval(fetchWebState, 10000);
+    // 桌面端刷新行情或操作后主动推送状态；另保留低频兜底与切回页面时的即时拉取
+    startWebEvents();
+    setInterval(() => {
+      if (!document.hidden) fetchWebState();
+    }, 60000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) fetchWebState();
+    });
 
     const params = new URLSearchParams(location.search);
     const webSecid = params.get('secid');

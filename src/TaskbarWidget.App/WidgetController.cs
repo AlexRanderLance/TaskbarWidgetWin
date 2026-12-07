@@ -61,6 +61,7 @@ namespace TaskbarWidget.App
         private readonly WeatherClient _weatherClient = new WeatherClient();
         private readonly WatchlistStore _watchlist = new WatchlistStore();
         private readonly DispatcherTimer _marketTimer;
+        private readonly DispatcherTimer _sparkTimer;
         private readonly DispatcherTimer _weatherTimer;
         private readonly DispatcherTimer _detailTimer;
         private readonly ClipboardHistory _clipboard = new ClipboardHistory();
@@ -69,8 +70,10 @@ namespace TaskbarWidget.App
         private readonly Dictionary<string, Spark> _sparks = new Dictionary<string, Spark>();
         private WeatherSnapshot _weather;
         private DateTime _lastQuoteFetch = DateTime.MinValue;
+        private DateTime _lastSparkFetch = DateTime.MinValue;
         private DateTime _lastWeatherFetch = DateTime.MinValue;
         private bool _marketBusy;
+        private bool _sparkBusy;
         private bool _weatherBusy;
         private bool _detailBusy;
         private bool _detailOfflineDone;
@@ -81,6 +84,9 @@ namespace TaskbarWidget.App
 
         /// <summary>向面板推送消息的事件（参数为可 JSON 序列化的对象）。</summary>
         public event Action<object> Message;
+
+        /// <summary>状态数据变化的通知（参数为状态数据对象），供浏览器独立视图的推送使用。</summary>
+        public event Action<object> StatePublished;
 
         /// <summary>
         /// 构造函数：保存当前 Dispatcher，创建行情 / 天气 / 分时定时器，并订阅剪贴板变化。
@@ -99,13 +105,30 @@ namespace TaskbarWidget.App
                 }
             };
 
-            _marketTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+            var settings = StripSettingsStore.Load();
+            _marketTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(StripSettings.NormalizeRotateSeconds(settings.RotateSeconds))
+            };
             _marketTimer.Tick += (_, __) =>
             {
-                // 三地市场（A股 / 港股 / 美股）任一在交易（含竞价、盘前盘后）时每分钟刷新行情
+                // 三地市场（A股 / 港股 / 美股）任一在交易（含竞价、盘前盘后）时按轮播间隔刷新行情价格
                 if (MarketHours.AnyTrading(DateTime.Now))
                 {
                     _ = RefreshQuotesAsync();
+                }
+            };
+
+            // 迷你走势独立计时：即使行情价格刷新很快，也不会跟着高频请求分时数据
+            _sparkTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(StripSettings.NormalizeSparkSeconds(settings.SparkSeconds))
+            };
+            _sparkTimer.Tick += (_, __) =>
+            {
+                if (MarketHours.AnyTrading(DateTime.Now))
+                {
+                    _ = RefreshSparksOnDemandAsync(true);
                 }
             };
 
@@ -148,7 +171,21 @@ namespace TaskbarWidget.App
             _ = RefreshQuotesAsync(true);
 
             _marketTimer.Start();
+            _sparkTimer.Start();
             _weatherTimer.Start();
+        }
+
+        /// <summary>
+        /// 设置变化后重新应用刷新间隔：行情价格按轮播切换间隔，迷你走势按自身的刷新间隔。
+        /// 定时器从现在起按新的间隔重新计时。
+        /// </summary>
+        public void ApplyRefreshIntervals()
+        {
+            var settings = StripSettingsStore.Load();
+            _marketTimer.Interval = TimeSpan.FromSeconds(
+                StripSettings.NormalizeRotateSeconds(settings.RotateSeconds));
+            _sparkTimer.Interval = TimeSpan.FromSeconds(
+                StripSettings.NormalizeSparkSeconds(settings.SparkSeconds));
         }
 
         /// <summary>
@@ -181,6 +218,13 @@ namespace TaskbarWidget.App
             else if ((now - _lastQuoteFetch).TotalHours > 12)
             {
                 _ = RefreshQuotesAsync(true);
+            }
+
+            // 迷你走势：距上次刷新不足设定间隔时跳过，到点后由定时器自动刷新
+            var sparkSeconds = StripSettings.NormalizeSparkSeconds(StripSettingsStore.Load().SparkSeconds);
+            if (MarketHours.AnyTrading(now) && (now - _lastSparkFetch).TotalSeconds >= sparkSeconds)
+            {
+                _ = RefreshSparksOnDemandAsync(false);
             }
 
             if ((now - _lastWeatherFetch).TotalHours > 1)
@@ -580,10 +624,14 @@ namespace TaskbarWidget.App
                     _watchlist.UpdateName(quote.Secid, quote.Name);
                 }
 
-                await RefreshSparksAsync(!force).ConfigureAwait(true);
+                // 日常价格刷新不再连带请求每只股票的分时；启动、手动刷新、添加自选股时强制更新全部走势
+                if (force)
+                {
+                    await RefreshSparksAsync(false).ConfigureAwait(true);
+                    SaveSparksCache();
+                }
 
                 SaveQuotesCache();
-                SaveSparksCache();
                 WriteStrip();
                 PushState();
             }
@@ -1113,34 +1161,62 @@ namespace TaskbarWidget.App
         /// <summary>
         /// 刷新迷你走势：自选股，加上已加入悬浮条轮播的顶部指数。日常刷新只更新所属市场正在交易的标的，
         /// 休市市场的走势不会变化，保留上一次的结果；强制刷新（启动、手动刷新、添加自选股）时更新全部。
+        /// 同一时间只允许一次刷新，未完成的刷新会被跳过。
         /// </summary>
         /// <param name="onlyTrading">true 表示只刷新所属市场正在交易的标的。</param>
         private async Task RefreshSparksAsync(bool onlyTrading)
         {
-            var secids = GetSparkSecids();
-            if (secids.Count == 0)
+            if (_sparkBusy)
             {
-                _sparks.Clear();
                 return;
             }
 
-            if (onlyTrading)
+            _sparkBusy = true;
+            try
             {
-                var now = DateTime.Now;
-                secids = secids
-                    .Where(secid => MarketHours.IsTrading(MarketHours.MarketOf(secid), now))
-                    .ToList();
+                var secids = GetSparkSecids();
+                if (secids.Count == 0)
+                {
+                    _sparks.Clear();
+                    _lastSparkFetch = DateTime.Now;
+                    return;
+                }
+
+                if (onlyTrading)
+                {
+                    var now = DateTime.Now;
+                    secids = secids
+                        .Where(secid => MarketHours.IsTrading(MarketHours.MarketOf(secid), now))
+                        .ToList();
+                }
+
+                await FetchSparksAsync(secids).ConfigureAwait(true);
+                _lastSparkFetch = DateTime.Now;
+
+                // 删除已移出自选股、也不再参与轮播的指数的走势。这里重新取一次列表，
+                // 避免把请求期间刚勾选轮播的指数的走势误删
+                var current = GetSparkSecids();
+                foreach (var stale in _sparks.Keys.Where(k => !current.Contains(k)).ToList())
+                {
+                    _sparks.Remove(stale);
+                }
             }
-
-            await FetchSparksAsync(secids).ConfigureAwait(true);
-
-            // 删除已移出自选股、也不再参与轮播的指数的走势。这里重新取一次列表，
-            // 避免把请求期间刚勾选轮播的指数的走势误删
-            var current = GetSparkSecids();
-            foreach (var stale in _sparks.Keys.Where(k => !current.Contains(k)).ToList())
+            finally
             {
-                _sparks.Remove(stale);
+                _sparkBusy = false;
             }
+        }
+
+        /// <summary>
+        /// 刷新迷你走势并保存、推送给面板与网页：定时刷新与面板打开时的按需刷新共用。
+        /// </summary>
+        /// <param name="onlyTrading">true 表示只刷新所属市场正在交易的标的。</param>
+        private async Task RefreshSparksOnDemandAsync(bool onlyTrading)
+        {
+            await RefreshSparksAsync(onlyTrading).ConfigureAwait(true);
+            SaveSparksCache();
+            WriteStrip();
+            PushState();
         }
 
         /// <summary>
@@ -1586,7 +1662,24 @@ namespace TaskbarWidget.App
 
         private void PushState()
         {
-            Emit(BuildStatePayload());
+            var payload = BuildStatePayload();
+            Emit(payload);
+
+            // 浏览器独立视图：把同一份状态推送给网页，网页无需高频轮询
+            var handlers = StatePublished;
+            if (handlers == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handlers(payload);
+            }
+            catch (Exception ex)
+            {
+                AppPaths.Log("state publish: " + ex.Message);
+            }
         }
 
         private object BuildStatePayload()
@@ -1793,7 +1886,9 @@ namespace TaskbarWidget.App
         /// </summary>
         public void Dispose()
         {
+            StatePublished = null;
             _marketTimer.Stop();
+            _sparkTimer.Stop();
             _weatherTimer.Stop();
             _detailTimer.Stop();
             _searchCts?.Cancel();

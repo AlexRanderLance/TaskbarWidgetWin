@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -17,11 +18,16 @@ namespace TaskbarWidget.App
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
 
+        // 浏览器独立视图的 SSE 客户端队列：状态推送时广播给所有已连接的网页
+        private readonly List<BlockingCollection<string>> _eventClients = new List<BlockingCollection<string>>();
+        private readonly object _eventLock = new object();
+
         public string Url { get; }
 
         public LocalWebServer(WidgetController controller)
         {
             _controller = controller;
+            _controller.StatePublished += BroadcastState;
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             var endpoint = (IPEndPoint)_listener.LocalEndpoint;
@@ -57,6 +63,8 @@ namespace TaskbarWidget.App
             {
                 try
                 {
+                    // 关闭 Nagle：SSE 推送与普通接口都按小包即时发送
+                    client.NoDelay = true;
                     var stream = client.GetStream();
                     var request = await ReadRequestAsync(stream).ConfigureAwait(false);
                     if (request == null)
@@ -143,6 +151,12 @@ namespace TaskbarWidget.App
                 var json = _controller.GetStateJson();
                 await WriteAsync(stream, 200, "application/json; charset=utf-8",
                     Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
+                return;
+            }
+
+            if (path.Equals("/api/events", StringComparison.OrdinalIgnoreCase))
+            {
+                await StreamEventsAsync(stream).ConfigureAwait(false);
                 return;
             }
 
@@ -441,9 +455,139 @@ namespace TaskbarWidget.App
             return true;
         }
 
+        /// <summary>
+        /// 把最新的状态数据序列化后广播给所有已连接的网页（无客户端时不序列化，直接返回）。
+        /// </summary>
+        /// <param name="payload">与面板消息相同的状态数据对象。</param>
+        private void BroadcastState(object payload)
+        {
+            List<BlockingCollection<string>> clients;
+            lock (_eventLock)
+            {
+                if (_eventClients.Count == 0)
+                {
+                    return;
+                }
+
+                clients = new List<BlockingCollection<string>>(_eventClients);
+            }
+
+            string json;
+            try
+            {
+                json = JsonConvert.SerializeObject(payload, JsonDefaults.Settings);
+            }
+            catch (Exception ex)
+            {
+                AppPaths.Log("web state: " + ex.Message);
+                return;
+            }
+
+            foreach (var client in clients)
+            {
+                try
+                {
+                    client.TryAdd(json);
+                }
+                catch (Exception)
+                {
+                    // 客户端刚好断开时忽略
+                }
+            }
+        }
+
+        /// <summary>
+        /// 处理 /api/events：保持连接并以 Server-Sent Events 推送状态数据，
+        /// 网页收到即可重绘，无需再按固定间隔轮询 /api/state。
+        /// </summary>
+        /// <param name="stream">客户端连接的数据流。</param>
+        private async Task StreamEventsAsync(NetworkStream stream)
+        {
+            var queue = new BlockingCollection<string>(new ConcurrentQueue<string>(), 16);
+            lock (_eventLock)
+            {
+                _eventClients.Add(queue);
+            }
+
+            try
+            {
+                var header = "HTTP/1.1 200 OK\r\n" +
+                             "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                             "Cache-Control: no-cache, no-store\r\n" +
+                             "Connection: keep-alive\r\n" +
+                             "X-Accel-Buffering: no\r\n\r\n";
+                var headerBytes = Encoding.ASCII.GetBytes(header);
+                await stream.WriteAsync(headerBytes, 0, headerBytes.Length).ConfigureAwait(false);
+
+                // 注释帧：让浏览器确认连接已建立
+                var hello = Encoding.UTF8.GetBytes(": connected\n\n");
+                await stream.WriteAsync(hello, 0, hello.Length).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+
+                while (!_cancellation.IsCancellationRequested)
+                {
+                    string json;
+                    var received = false;
+                    try
+                    {
+                        received = queue.TryTake(out json, 15000, _cancellation.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // 服务关闭时队列已完成添加
+                        break;
+                    }
+
+                    // 无数据时发送心跳注释帧，保持连接并尽早发现浏览器断开
+                    var frame = received ? "data: " + json + "\n\n" : ": ping\n\n";
+                    var bytes = Encoding.UTF8.GetBytes(frame);
+                    await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                    await stream.FlushAsync().ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                // 浏览器关闭页面或网络中断
+            }
+            finally
+            {
+                lock (_eventLock)
+                {
+                    _eventClients.Remove(queue);
+                }
+
+                queue.Dispose();
+            }
+        }
+
         public void Dispose()
         {
             _cancellation.Cancel();
+            _controller.StatePublished -= BroadcastState;
+
+            List<BlockingCollection<string>> clients;
+            lock (_eventLock)
+            {
+                clients = new List<BlockingCollection<string>>(_eventClients);
+                _eventClients.Clear();
+            }
+
+            foreach (var client in clients)
+            {
+                try
+                {
+                    client.CompleteAdding();
+                }
+                catch (Exception)
+                {
+                    // ignored
+                }
+            }
+
             try
             {
                 _listener.Stop();

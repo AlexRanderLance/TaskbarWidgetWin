@@ -244,7 +244,8 @@ namespace TaskbarWidget.App
             menu.Items.Add(CreateStripMenuItem("打开面板", false, false, (_, __) => _panel.ShowPanel()));
             menu.Items.Add(CreateStripMenuItem("显示悬浮轮播条", true, _strip != null && _strip.IsVisible, (_, __) => ToggleStrip()));
             menu.Items.Add(CreateStripMenuItem("悬浮轮播条置顶", true, settings.Topmost, (_, __) => ToggleStripTopmost()));
-            menu.Items.Add(CreateRotateIntervalItem(settings));
+            menu.Items.Add(CreateRotateIntervalRow(settings));
+            menu.Items.Add(CreateSparkIntervalRow(settings));
             menu.Items.Add(CreateStripMenuItem("开机自动启动", true, StartupRegistration.IsEnabled, (_, __) => ToggleStartup()));
             menu.Items.Add(CreateStripSeparator());
             menu.Items.Add(CreateStripMenuItem("下载 WebView2 运行库", false, false, (_, __) => WebViewRuntime.OpenDownloadPage()));
@@ -378,181 +379,165 @@ namespace TaskbarWidget.App
         }
 
         /// <summary>
-        /// 创建「轮播切换间隔」菜单项，文字末尾显示当前的切换间隔；点击后弹出输入卡片。
-        /// 这个菜单项不经过 CreateStripMenuItem 的「先关闭菜单再执行」流程：输入卡片要先于菜单显示，
-        /// 才能接过前台，让输入框直接接收键盘输入。
+        /// 创建「轮播切换/行情刷新间隔」调整行：左侧文字，右侧当前值与上下调整按钮。
+        /// 点击按钮立即保存并生效，菜单保持打开。
         /// </summary>
         /// <param name="settings">悬浮轮播条设置，使用其中的轮播切换间隔（RotateSeconds）。</param>
-        /// <returns>菜单项。</returns>
-        private MenuItem CreateRotateIntervalItem(StripSettings settings)
+        /// <returns>菜单中的一行。</returns>
+        private FrameworkElement CreateRotateIntervalRow(StripSettings settings)
         {
-            var item = new MenuItem
-            {
-                Header = "轮播切换间隔：" + StripSettings.NormalizeRotateSeconds(settings.RotateSeconds) + " 秒"
-            };
-            item.Click += (_, __) => OpenRotateIntervalDialog();
-            return item;
+            return CreateIntervalRow(
+                "轮播/行情刷新",
+                StripSettings.NormalizeRotateSeconds(settings.RotateSeconds),
+                StripSettings.MinRotateSeconds,
+                StripSettings.MaxRotateSeconds,
+                1,
+                SetRotateInterval);
         }
 
         /// <summary>
-        /// 在鼠标位置弹出「轮播切换间隔」输入卡片：输入框预填当前间隔，回车或点击「确定」保存并立即生效；
-        /// 按 Esc、点击「取消」或点击卡片以外的位置则放弃修改。
-        /// 输入不是允许范围内的整数时在卡片内提示，卡片保持打开。
+        /// 创建「迷你 K 线刷新间隔」调整行：左侧文字，右侧当前值与上下调整按钮。
+        /// 点击按钮立即保存并生效，菜单保持打开。
         /// </summary>
-        private void OpenRotateIntervalDialog()
+        /// <param name="settings">悬浮轮播条设置，使用其中的迷你走势刷新间隔（SparkSeconds）。</param>
+        /// <returns>菜单中的一行。</returns>
+        private FrameworkElement CreateSparkIntervalRow(StripSettings settings)
         {
-            var settings = StripSettingsStore.Load();
-            var previousMenu = _stripMenu;
-            var fontFamily = new FontFamily("Microsoft YaHei UI");
-            var idleBorder = new SolidColorBrush(Color.FromRgb(0xD5, 0xDB, 0xE5));
-            var focusBorder = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+            return CreateIntervalRow(
+                "迷你K线刷新",
+                StripSettings.NormalizeSparkSeconds(settings.SparkSeconds),
+                StripSettings.MinSparkSeconds,
+                StripSettings.MaxSparkSeconds,
+                10,
+                SetSparkInterval);
+        }
 
-            var input = new TextBox
+        /// <summary>
+        /// 创建一行间隔调节控件：左侧标签，右侧「上按钮、下按钮、当前值」。
+        /// 点击按钮按步长增减并立即保存生效，菜单保持打开。
+        /// </summary>
+        /// <param name="label">左侧标签文字。</param>
+        /// <param name="value">当前值（秒）。</param>
+        /// <param name="min">允许的最小值（秒）。</param>
+        /// <param name="max">允许的最大值（秒）。</param>
+        /// <param name="step">每次点击调整的步长（秒）。</param>
+        /// <param name="onChanged">数值变化后的处理（保存并应用）。</param>
+        /// <returns>菜单中的一行。</returns>
+        private FrameworkElement CreateIntervalRow(
+            string label,
+            int value,
+            int min,
+            int max,
+            int step,
+            Action<int> onChanged)
+        {
+            var current = value;
+            var valueText = new TextBlock
             {
-                FontFamily = fontFamily,
-                FontSize = 12.5,
-                MaxLength = 4,
-                Text = StripSettings.NormalizeRotateSeconds(settings.RotateSeconds).ToString(),
-                BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
-                Padding = new Thickness(0),
-                VerticalContentAlignment = VerticalAlignment.Center
+                Text = current + " 秒",
+                MinWidth = 44,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = TextAlignment.Right
             };
 
-            // 输入框套一层圆角边框，宽度让输入卡片与右键菜单等宽；输入框取得键盘焦点时边框变蓝
-            var inputHost = new Border
-            {
-                Width = 202,
-                Height = 28,
-                CornerRadius = new CornerRadius(7),
-                Background = Brushes.White,
-                BorderBrush = idleBorder,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(8, 0, 8, 0),
-                Child = input
-            };
-            input.GotKeyboardFocus += (_, __) => inputHost.BorderBrush = focusBorder;
-            input.LostKeyboardFocus += (_, __) => inputHost.BorderBrush = idleBorder;
+            var up = CreateIntervalButton("▲");
+            var down = CreateIntervalButton("▼");
 
-            // 只允许输入数字，粘贴进来的内容也必须是数字
-            input.PreviewTextInput += (_, e) => e.Handled = !e.Text.All(char.IsDigit);
-            DataObject.AddPastingHandler(input, (_, e) =>
+            up.Click += (_, __) =>
             {
-                var text = e.DataObject.GetData(DataFormats.UnicodeText) as string;
-                if (string.IsNullOrEmpty(text) || !text.All(char.IsDigit))
+                var next = Math.Min(max, current + step);
+                if (next == current)
                 {
-                    e.CancelCommand();
+                    return;
                 }
-            });
 
-            // 提示行平时显示允许的范围，输入不合法时换成红色的错误提示；这一行始终占位，卡片高度不会变化
-            var hint = new TextBlock
-            {
-                Text = "可设置 " + StripSettings.MinRotateSeconds + "～" + StripSettings.MaxRotateSeconds + " 秒",
-                FontFamily = fontFamily,
-                FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x8A, 0x94, 0xA6)),
-                Margin = new Thickness(8, 5, 0, 0)
+                current = next;
+                valueText.Text = current + " 秒";
+                onChanged(current);
             };
 
-            var dialog = new StripMenuWindow();
-            // 回车等同于点击「确定」；Esc 由 StripMenuWindow 统一处理，直接关闭卡片
-            input.PreviewKeyDown += (_, e) =>
+            down.Click += (_, __) =>
             {
-                if (e.Key == Key.Enter)
+                var next = Math.Max(min, current - step);
+                if (next == current)
                 {
-                    e.Handled = true;
-                    ConfirmRotateInterval(dialog, input, hint);
+                    return;
                 }
+
+                current = next;
+                valueText.Text = current + " 秒";
+                onChanged(current);
             };
 
-            var cancelButton = new Button
-            {
-                Style = (Style)FindResource("StripDialogButton"),
-                Content = "取消"
-            };
-            cancelButton.Click += (_, __) => dialog.CloseByUser();
-
-            var okButton = new Button
-            {
-                Style = (Style)FindResource("StripDialogPrimaryButton"),
-                Content = "确定",
-                Margin = new Thickness(8, 0, 0, 0)
-            };
-            okButton.Click += (_, __) => ConfirmRotateInterval(dialog, input, hint);
-
-            var buttons = new StackPanel
+            var controls = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 8, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            buttons.Children.Add(cancelButton);
-            buttons.Children.Add(okButton);
+            controls.Children.Add(up);
+            controls.Children.Add(down);
+            controls.Children.Add(valueText);
 
-            // 标题与菜单项的文字左对齐：勾选标记列 28 + 菜单项左右各 4 的边距
-            var title = new TextBlock { Text = "轮播切换间隔", Margin = new Thickness(32, 8, 4, 0) };
-            var body = new StackPanel { Margin = new Thickness(4, 4, 4, 6) };
-            body.Children.Add(inputHost);
-            body.Children.Add(hint);
-            body.Children.Add(buttons);
+            // 这一行会被菜单自动包进带勾选列的容器，内部不再保留勾选列，
+            // 否则文字会比普通菜单项额外缩进一列
+            var labelText = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(labelText, 0);
+            Grid.SetColumn(controls, 1);
 
-            dialog.Closed += (_, __) =>
-            {
-                if (ReferenceEquals(_stripMenu, dialog))
-                {
-                    _stripMenu = null;
-                }
-            };
-            _stripMenu = dialog;
-
-            // 卡片取得前台后把键盘焦点交给输入框；首次显示时全选当前间隔，直接输入数字即可替换
-            dialog.Activated += (_, __) => input.Focus();
-            dialog.Loaded += (_, __) =>
-            {
-                input.Focus();
-                input.SelectAll();
-            };
-            dialog.Open(StripMenuWindow.CreateCard(title, body), Forms.Control.MousePosition);
-
-            // 输入卡片显示之后再关掉菜单：先关菜单会把前台还给之前的窗口，输入卡片就收不到键盘输入
-            previousMenu?.Dismiss();
+            var row = new Grid { Height = 32 };
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(labelText);
+            row.Children.Add(controls);
+            return row;
         }
 
         /// <summary>
-        /// 处理「轮播切换间隔」输入卡片里的确定操作：输入是允许范围内的整数时保存并立即生效，然后关闭卡片；
-        /// 否则把卡片里的提示换成红色的错误信息并全选输入内容，卡片保持打开。
+        /// 创建间隔调节用的上/下小按钮，样式与菜单风格保持一致。
         /// </summary>
-        /// <param name="dialog">输入卡片所在的窗口。</param>
-        /// <param name="input">输入切换间隔的文本框。</param>
-        /// <param name="hint">卡片里的提示文字。</param>
-        private void ConfirmRotateInterval(StripMenuWindow dialog, TextBox input, TextBlock hint)
+        /// <param name="glyph">按钮文字（▲ 或 ▼）。</param>
+        /// <returns>菜单中的按钮。</returns>
+        private Button CreateIntervalButton(string glyph)
         {
-            var valid = int.TryParse(input.Text.Trim(), out var seconds) &&
-                        seconds >= StripSettings.MinRotateSeconds &&
-                        seconds <= StripSettings.MaxRotateSeconds;
-            if (!valid)
+            return new Button
             {
-                hint.Text = "请输入 " + StripSettings.MinRotateSeconds + "～" + StripSettings.MaxRotateSeconds + " 之间的整数";
-                hint.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
-                input.SelectAll();
-                return;
-            }
-
-            SetRotateInterval(seconds);
-            dialog.CloseByUser();
+                Content = glyph,
+                Width = 22,
+                Height = 22,
+                Margin = new Thickness(2, 0, 0, 0),
+                Padding = new Thickness(0),
+                FontSize = 9,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x51, 0x5B, 0x6B)),
+                Background = new SolidColorBrush(Color.FromRgb(0xF0, 0xF2, 0xF6)),
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand
+            };
         }
 
         /// <summary>
-        /// 保存轮播切换间隔并立即应用到悬浮轮播条；悬浮轮播条当前隐藏时，下次显示起按新的间隔轮播。
+        /// 保存轮播切换间隔并立即应用到悬浮轮播条与行情刷新定时器；
+        /// 悬浮轮播条当前隐藏时，下次显示起按新的间隔轮播。
         /// </summary>
         /// <param name="seconds">新的切换间隔（秒）。</param>
         private void SetRotateInterval(int seconds)
         {
             var settings = StripSettingsStore.Load();
-            settings.RotateSeconds = seconds;
+            settings.RotateSeconds = StripSettings.NormalizeRotateSeconds(seconds);
             StripSettingsStore.Save(settings);
-            _strip?.ApplyRotateInterval(seconds);
+            _strip?.ApplyRotateInterval(settings.RotateSeconds);
+            _controller?.ApplyRefreshIntervals();
+        }
+
+        /// <summary>
+        /// 保存迷你走势刷新间隔并立即应用；定时器从现在起按新的间隔计时。
+        /// </summary>
+        /// <param name="seconds">新的刷新间隔（秒）。</param>
+        private void SetSparkInterval(int seconds)
+        {
+            var settings = StripSettingsStore.Load();
+            settings.SparkSeconds = StripSettings.NormalizeSparkSeconds(seconds);
+            StripSettingsStore.Save(settings);
+            _controller?.ApplyRefreshIntervals();
         }
 
         /// <summary>

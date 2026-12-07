@@ -1560,6 +1560,28 @@ body {
 
 .detail-chart svg { width: 100%; height: 100%; display: block; }
 
+/* 分时图最新价：所属市场仍在交易时呼吸闪烁，外圈扩散表示价格还在变化 */
+.minute-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: minute-pulse 2s ease-out infinite;
+}
+
+.minute-dot {
+  animation: minute-dot 2s ease-in-out infinite;
+}
+
+@keyframes minute-pulse {
+  0% { transform: scale(0.7); opacity: 0.8; }
+  75% { transform: scale(2.6); opacity: 0; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
+@keyframes minute-dot {
+  0%, 100% { opacity: 0.7; }
+  50% { opacity: 1; }
+}
+
 .chart-cross-x,
 .chart-cross-y {
   position: absolute;
@@ -1720,9 +1742,12 @@ body.web #app {
   margin: 2px 0 12px;
 }
 
+.web-head-main { min-width: 0; }
+
 .web-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 18px;
   font-weight: 700;
@@ -1736,9 +1761,9 @@ body.web #app {
 .web-tools .watch-tool { width: 30px; height: 30px; border-radius: 9px; }
 .web-tools .watch-tool .ic { width: 15px; height: 15px; }
 
-/* 三地市场开盘状态：与面板一致的三列胶囊 */
-.web-market { display: flex; margin-bottom: 12px; }
-.web-market .market-bar { width: 100%; max-width: 520px; gap: 8px; }
+/* 三地市场开盘状态：嵌在「自选股」标题右侧，不再单独占一行 */
+.web-market { display: flex; margin-left: 2px; }
+.web-market .market-bar { display: flex; width: auto; max-width: none; margin: 0; gap: 6px; }
 .web-market .mkt { padding: 3px 10px; font-size: 11px; line-height: 16px; }
 
 /* 添加自选股：网页中的内联搜索面板 */
