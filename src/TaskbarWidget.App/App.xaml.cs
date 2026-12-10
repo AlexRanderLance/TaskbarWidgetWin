@@ -7,7 +7,7 @@
 //             每次弹出时重新创建，勾选状态取当前设置；菜单卡片贴着鼠标右键点击的位置摆放，可以盖住任务栏。
 //             菜单项「轮播切换间隔」点击后弹出的输入卡片也用这个窗口显示。
 // 创建日期 : 2026-12-02
-// 修改日期 : 2026-12-07
+// 修改日期 : 2026-12-10
 //------------------------------------------------------------------------------
 
 using System;
@@ -43,6 +43,11 @@ namespace TaskbarWidget.App
         private FloatingStripWindow _strip;
         private Forms.NotifyIcon _tray;
         private System.Drawing.Icon _trayIcon;
+
+        // 定时检查悬浮轮播条是否进入 / 离开自动置顶时段（每天 09:00–16:00）
+        private DispatcherTimer _stripTopmostTimer;
+        // 上次应用自动置顶时段时是否处于置顶时段；null 表示还没有应用过
+        private bool? _topmostWindowActive;
 
         // 当前打开的右键菜单；同一时间最多只有一个
         private StripMenuWindow _stripMenu;
@@ -125,6 +130,12 @@ namespace TaskbarWidget.App
                 }
             };
 
+            // 按当前时间应用自动置顶时段，再决定悬浮条的初始置顶状态
+            ApplyStripTopmostSchedule(true);
+            _stripTopmostTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            _stripTopmostTimer.Tick += (_, __) => ApplyStripTopmostSchedule(false);
+            _stripTopmostTimer.Start();
+
             if (StripSettingsStore.Load().Enabled)
             {
                 ShowStrip();
@@ -163,6 +174,7 @@ namespace TaskbarWidget.App
 
             _strip.Topmost = settings.Topmost;
             _strip.Show();
+            _strip.EnsureOnScreen();
             _strip.RefreshNow();
 
             settings.Enabled = true;
@@ -244,6 +256,7 @@ namespace TaskbarWidget.App
             menu.Items.Add(CreateStripMenuItem("打开面板", false, false, (_, __) => _panel.ShowPanel()));
             menu.Items.Add(CreateStripMenuItem("显示悬浮轮播条", true, _strip != null && _strip.IsVisible, (_, __) => ToggleStrip()));
             menu.Items.Add(CreateStripMenuItem("悬浮轮播条置顶", true, settings.Topmost, (_, __) => ToggleStripTopmost()));
+            menu.Items.Add(CreateStripMenuItem("自动置顶（09:00–16:00）", true, settings.AutoTopmost, (_, __) => ToggleAutoTopmost()));
             menu.Items.Add(CreateRotateIntervalRow(settings));
             menu.Items.Add(CreateSparkIntervalRow(settings));
             menu.Items.Add(CreateStripMenuItem("开机自动启动", true, StartupRegistration.IsEnabled, (_, __) => ToggleStartup()));
@@ -555,6 +568,64 @@ namespace TaskbarWidget.App
         }
 
         /// <summary>
+        /// 切换「自动置顶（09:00–16:00）」：开启后立即按当前时段应用一次，
+        /// 关闭后恢复为手动控制置顶状态。
+        /// </summary>
+        private void ToggleAutoTopmost()
+        {
+            var settings = StripSettingsStore.Load();
+            settings.AutoTopmost = !settings.AutoTopmost;
+            StripSettingsStore.Save(settings);
+            if (settings.AutoTopmost)
+            {
+                ApplyStripTopmostSchedule(true);
+            }
+            else
+            {
+                _topmostWindowActive = null;
+            }
+        }
+
+        /// <summary>
+        /// 按每天 09:00–16:00 的时段自动切换悬浮轮播条的置顶状态并保存设置：
+        /// 09:00 进入置顶时段、16:00 离开置顶时段时各应用一次。
+        /// 时段内手动修改的置顶状态不会被反复覆盖，下一次时段切换时再按规则生效。
+        /// </summary>
+        /// <param name="force">true 表示立即按当前时段应用一次（启动、重新开启自动置顶时使用）；
+        /// false 表示只在时段切换时应用。</param>
+        private void ApplyStripTopmostSchedule(bool force)
+        {
+            var settings = StripSettingsStore.Load();
+            if (!settings.AutoTopmost)
+            {
+                _topmostWindowActive = null;
+                return;
+            }
+
+            var active = StripTopmostSchedule.IsActive(DateTime.Now);
+            if (!force && _topmostWindowActive == active)
+            {
+                return;
+            }
+
+            _topmostWindowActive = active;
+            if (settings.Topmost == active)
+            {
+                return;
+            }
+
+            settings.Topmost = active;
+            StripSettingsStore.Save(settings);
+            if (_strip != null)
+            {
+                _strip.Topmost = active;
+                _strip.EnsureTopmostState();
+            }
+
+            AppPaths.Log("strip topmost schedule: " + (active ? "on" : "off"));
+        }
+
+        /// <summary>
         /// 切换开机自动启动。
         /// </summary>
         /// <returns>切换后开机自动启动是否已启用。</returns>
@@ -620,6 +691,8 @@ namespace TaskbarWidget.App
         {
             try
             {
+                _stripTopmostTimer?.Stop();
+
                 if (_tray != null)
                 {
                     _tray.Visible = false;

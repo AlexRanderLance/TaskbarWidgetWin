@@ -9,8 +9,10 @@
 //             提供深色 / 浅色两套配色（浅色对齐面板风格），可在右键菜单中手动切换，
 //             也可以设为跟随日出、日落自动切换（日出后浅色，日落后深色）。
 //             迷你走势以昨收价（0%）为分界线：分界线以上为红色，以下为绿色。
+//             置顶状态每小时自检一次，睡眠唤醒、锁屏解锁或显示器变化后自动恢复，
+//             避免系统重置窗口样式后悬浮条被其他窗口盖住。
 // 创建日期 : 2026-12-02
-// 修改日期 : 2026-12-07
+// 修改日期 : 2026-12-10
 //------------------------------------------------------------------------------
 
 using System;
@@ -25,6 +27,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Newtonsoft.Json;
 using TaskbarWidget.App.Data;
 
@@ -45,6 +48,17 @@ namespace TaskbarWidget.App
         private const double NameHeight = 20;
         private const uint MonitorDefaultToNull = 0x00000000;
         private const uint MonitorDefaultToNearest = 0x00000001;
+        // 窗口扩展样式序号与 WS_EX_TOPMOST 位，用于检查窗口当前是否真的是置顶窗口
+        private const int GwlExStyle = -20;
+        private const long WsExTopmost = 0x00000008;
+        // ShowWindow 以「显示但不激活」的方式恢复窗口
+        private const int SwShowNoActivate = 4;
+        // SetWindowPos 使用的「不移动、不缩放、不激活」标志
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoActivate = 0x0010;
+        private static readonly IntPtr HwndTopmost = new IntPtr(-1);
+        private static readonly IntPtr HwndNotTopmost = new IntPtr(-2);
         // 深色风格配色
         private static readonly StripPalette DarkPalette = new StripPalette
         {
@@ -90,6 +104,8 @@ namespace TaskbarWidget.App
         private readonly DispatcherTimer _dataTimer;
         private readonly DispatcherTimer _rotateTimer;
         private readonly DispatcherTimer _sunTimer;
+        // 定时检查窗口的实际置顶状态，被系统重置后自动恢复
+        private readonly DispatcherTimer _topmostWatchTimer;
 
         private List<StripQuote> _items = new List<StripQuote>();
         private int _index;
@@ -234,6 +250,14 @@ namespace TaskbarWidget.App
             _sunTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
             _sunTimer.Tick += (_, __) => UpdateSunTheme();
 
+            _topmostWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
+            _topmostWatchTimer.Tick += (_, __) => EnsureTopmostState();
+
+            // 睡眠唤醒、锁屏解锁、显示器变化后，系统可能重置窗口的置顶样式或把窗口挪出屏幕
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
             // 按保存的风格设置配色；跟随日出日落时会启动 _sunTimer，所以要放在它创建之后
             ApplyTheme(settings);
 
@@ -242,6 +266,7 @@ namespace TaskbarWidget.App
             {
                 _dataTimer.Start();
                 _rotateTimer.Start();
+                _topmostWatchTimer.Start();
                 RefreshNow();
             };
             Closed += (_, __) =>
@@ -249,6 +274,10 @@ namespace TaskbarWidget.App
                 _dataTimer.Stop();
                 _rotateTimer.Stop();
                 _sunTimer.Stop();
+                _topmostWatchTimer.Stop();
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                SystemEvents.SessionSwitch -= OnSessionSwitch;
+                SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 SavePosition();
             };
         }
@@ -882,12 +911,168 @@ namespace TaskbarWidget.App
             return ToDip(rect);
         }
 
+        /// <summary>
+        /// 检查窗口的实际置顶状态，与 Topmost 属性不一致时立即恢复。
+        /// 睡眠唤醒、其他程序改写窗口样式等情况会让 Windows 丢掉 WS_EX_TOPMOST，
+        /// 悬浮条随后会被普通窗口盖住，看起来像消失了；这里把样式补回去。
+        /// </summary>
+        public void EnsureTopmostState()
+        {
+            if (!IsVisible)
+            {
+                return;
+            }
+
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var exStyle = (long)GetWindowLongPtr(handle, GwlExStyle);
+            var actualTopmost = (exStyle & WsExTopmost) != 0;
+            if (actualTopmost == Topmost)
+            {
+                return;
+            }
+
+            SetTopmost(Topmost);
+            AppPaths.Log("strip topmost restored: " + Topmost);
+        }
+
+        /// <summary>
+        /// 把窗口重新放到置顶窗口组的最上层。
+        /// 窗口样式仍然是置顶、但被任务栏等后创建的置顶窗口压住时（例如资源管理器重启或睡眠唤醒后），
+        /// 仅检查样式无法发现，需要在系统事件后主动提升一次 z 序。
+        /// </summary>
+        public void ReassertTopmost()
+        {
+            if (Topmost)
+            {
+                SetTopmost(true);
+            }
+        }
+
+        /// <summary>
+        /// 确保悬浮条落在某个显示器的工作区内：显示器拔插、分辨率变化后，
+        /// 原来保存的坐标可能落在已不存在的显示器上，需要夹回最近的屏幕。
+        /// </summary>
+        public void EnsureOnScreen()
+        {
+            if (!IsVisible)
+            {
+                return;
+            }
+
+            var work = GetWorkArea();
+            var left = Math.Max(work.Left, Math.Min(work.Right - Width, Left));
+            var top = Math.Max(work.Top, Math.Min(work.Bottom - Height, Top));
+            if (Math.Abs(left - Left) < 0.5 && Math.Abs(top - Top) < 0.5)
+            {
+                return;
+            }
+
+            Left = left;
+            Top = top;
+            SavePosition();
+            AppPaths.Log("strip moved on screen: " + Left + "," + Top);
+        }
+
+        /// <summary>
+        /// 睡眠唤醒、锁屏解锁、显示器变化后恢复悬浮条：夹回屏幕、重新置顶并强制重绘，
+        /// 避免窗口停在屏幕外或被系统重置样式后不可见。
+        /// </summary>
+        private void RestoreAfterSystemEvent()
+        {
+            if (!IsVisible)
+            {
+                return;
+            }
+
+            EnsureOnScreen();
+            ReassertTopmost();
+
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle != IntPtr.Zero)
+            {
+                ShowWindow(handle, SwShowNoActivate);
+            }
+
+            InvalidateVisual();
+        }
+
+        /// <summary>
+        /// 系统从睡眠唤醒时恢复悬浮条。
+        /// </summary>
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+            {
+                RunOnUiThread(RestoreAfterSystemEvent);
+            }
+        }
+
+        /// <summary>
+        /// 锁屏解锁时恢复悬浮条。
+        /// </summary>
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock)
+            {
+                RunOnUiThread(RestoreAfterSystemEvent);
+            }
+        }
+
+        /// <summary>
+        /// 显示器分辨率、数量或排列变化时恢复悬浮条。
+        /// </summary>
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            RunOnUiThread(RestoreAfterSystemEvent);
+        }
+
+        /// <summary>
+        /// 把系统事件的处理转到 UI 线程执行；应用正在退出时忽略。
+        /// </summary>
+        /// <param name="action">要在 UI 线程执行的操作。</param>
+        private void RunOnUiThread(Action action)
+        {
+            if (Dispatcher.HasShutdownStarted)
+            {
+                return;
+            }
+
+            Dispatcher.BeginInvoke(action);
+        }
+
+        /// <summary>
+        /// 用 SetWindowPos 设置窗口的置顶状态，不移动、不缩放、不激活窗口。
+        /// </summary>
+        /// <param name="topmost">true 置顶，false 取消置顶。</param>
+        private void SetTopmost(bool topmost)
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            SetWindowPos(
+                handle,
+                topmost ? HwndTopmost : HwndNotTopmost,
+                0,
+                0,
+                0,
+                0,
+                SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
             var handle = new WindowInteropHelper(this).Handle;
-            var exStyle = GetWindowLongPtr(handle, -20);
-            SetWindowLongPtr(handle, -20, (IntPtr)((long)exStyle | 0x00000080));
+            var exStyle = GetWindowLongPtr(handle, GwlExStyle);
+            SetWindowLongPtr(handle, GwlExStyle, (IntPtr)((long)exStyle | 0x00000080));
         }
 
         /// <summary>
@@ -962,6 +1147,19 @@ namespace TaskbarWidget.App
 
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int x,
+            int y,
+            int cx,
+            int cy,
+            uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
         private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);

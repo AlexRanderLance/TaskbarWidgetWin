@@ -530,6 +530,9 @@ namespace TaskbarWidget.App.Data
 
         public bool Enabled { get; set; }
         public bool Topmost { get; set; } = true;
+        /// <summary>是否按每天 09:00–16:00 的时段自动置顶：16:00 自动取消置顶，次日 09:00 自动恢复；
+        /// 默认开启。关闭后由「悬浮轮播条置顶」菜单项手动控制。</summary>
+        public bool AutoTopmost { get; set; } = true;
         /// <summary>手动选择时悬浮轮播条是否使用深色风格；默认 false 即浅色风格（与面板一致）。
         /// FollowSun 为 true 时该项不生效，由日出、日落时间决定。</summary>
         public bool Dark { get; set; }
@@ -667,6 +670,29 @@ namespace TaskbarWidget.App.Data
         private static double DegreesToRadians(double degrees)
         {
             return degrees * Math.PI / 180;
+        }
+    }
+
+    /// <summary>
+    /// 悬浮轮播条自动置顶时段：每天 09:00 起自动置顶，16:00 起自动取消置顶。
+    /// 全程本地计算，不访问网络。
+    /// </summary>
+    public static class StripTopmostSchedule
+    {
+        /// <summary>自动置顶开始的时刻（小时，含），即每天 09:00。</summary>
+        public const int StartHour = 9;
+
+        /// <summary>自动取消置顶的时刻（小时，不含），即每天 16:00。</summary>
+        public const int EndHour = 16;
+
+        /// <summary>
+        /// 判断指定时刻是否处于自动置顶时段，即每天 09:00–16:00。
+        /// </summary>
+        /// <param name="time">要判断的本地时间。</param>
+        /// <returns>在自动置顶时段内返回 true，否则返回 false。</returns>
+        public static bool IsActive(DateTime time)
+        {
+            return time.Hour >= StartHour && time.Hour < EndHour;
         }
     }
 
