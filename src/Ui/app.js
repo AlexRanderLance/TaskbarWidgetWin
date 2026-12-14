@@ -3479,8 +3479,9 @@
       if (view === 'home') {
         // 天气页仅在天气数据更新时重绘；剪贴板页不随行情推送重绘
         if (tab === 'stock') {
-          // 网页的添加面板打开时不重绘，避免轮询刷新打断输入
-          if (webMode && searchOpen) return;
+          // 添加面板打开时不重绘：面板与浏览器视图都会按轮询间隔收到行情推送，
+          // 重绘会销毁搜索框、丢失输入焦点与中文输入法的组合状态，导致无法继续输入
+          if (searchOpen) return;
           // 拖动排序进行中：等动画结束再重绘，避免打断拖动
           if ((rowDrag && rowDrag.phase !== 'pending') || (webDrag && webDrag.phase !== 'pending')) {
             stateDirty = true;
@@ -3492,8 +3493,11 @@
         } else if (tab === 'weather' && (state.weather ? state.weather.updatedAt : null) !== previousWeatherAt) {
           renderHome();
         }
-      } else if (view === 'watchlist') renderWatchlist();
-      else if (view === 'weather') renderWeatherDetail();
+      } else if (view === 'watchlist') {
+        // 自选股视图的搜索框同样不能随行情推送重绘，否则会打断输入
+        if (searchOpen) return;
+        renderWatchlist();
+      } else if (view === 'weather') renderWeatherDetail();
       else if (view === 'detail') updateDetailQuote();
       return;
     }
