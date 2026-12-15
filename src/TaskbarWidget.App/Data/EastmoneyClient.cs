@@ -130,7 +130,7 @@ namespace TaskbarWidget.App.Data
             var url = PushHost + "/api/qt/stock/trends2/get" +
                       "?secid=" + Uri.EscapeDataString(ToKlineSecid(secid)) +
                       "&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13" +
-                      "&fields2=f51,f53,f56,f58&iscr=0&iscca=0&ndays=1" +
+                      "&fields2=f51,f53,f56,f57,f58&iscr=0&iscca=0&ndays=1" +
                       "&ut=fa5fd1943c7b386f172d6893dbfba10b";
 
             using (var response = await _http.GetAsync(url, cancellationToken).ConfigureAwait(false))
@@ -174,7 +174,14 @@ namespace TaskbarWidget.App.Data
                         time = time.Substring(space + 1);
                     }
 
-                    result.Points.Add(new TrendPoint { Time = time, Price = price });
+                    // trends2 行格式：时间,收盘价,成交量(手),成交额(元),均价
+                    result.Points.Add(new TrendPoint
+                    {
+                        Time = time,
+                        Price = price,
+                        Volume = parts.Length > 2 ? ParseDouble(parts[2]) : 0,
+                        Amount = parts.Length > 3 ? ParseDouble(parts[3]) : 0
+                    });
                 }
             }
 

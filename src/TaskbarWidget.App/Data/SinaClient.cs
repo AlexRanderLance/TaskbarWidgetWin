@@ -71,7 +71,20 @@ namespace TaskbarWidget.App.Data
                         continue;
                     }
 
-                    result.Points.Add(new TrendPoint { Time = day.Substring(11, 5), Price = price });
+                    // 分钟 K 线字段：收盘价、成交量(股)、成交额(元)；成交量换算为手后返回
+                    double volumeShares;
+                    double amount;
+                    double.TryParse((string)row["volume"], NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out volumeShares);
+                    double.TryParse((string)row["amount"], NumberStyles.Float, CultureInfo.InvariantCulture,
+                        out amount);
+                    result.Points.Add(new TrendPoint
+                    {
+                        Time = day.Substring(11, 5),
+                        Price = price,
+                        Volume = volumeShares / 100,
+                        Amount = amount
+                    });
                 }
             }
 

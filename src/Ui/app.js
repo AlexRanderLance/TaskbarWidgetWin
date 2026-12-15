@@ -1988,10 +1988,39 @@
       statBlock('最高', q.high > 0 ? fmt(q.high) : '--') +
       statBlock('最低', q.low > 0 ? fmt(q.low) : '--') +
       statBlock('昨收', q.prevClose > 0 ? fmt(q.prevClose) : '--') +
-      statBlock('成交量', fmtBig(q.volume, '手')) +
-      statBlock('成交额', fmtBig(q.amount, '元'));
+      statBlock('成交量(手)', fmtBig(q.volume)) +
+      statBlock('成交额(元)', fmtBig(q.amount));
   }
 
+  /**
+   * 计算分时图的纵向分区：上方价格曲线，下方依次为成交量、成交额两个子图。
+   * @param {number} height 图表总高度（像素）。
+   * @returns {object} 价格区与两个子图的上下边界。
+   */
+  function minuteLayout(height) {
+    const padTop = 12;
+    const padBottom = 20;
+    const gap = 8;
+    const usable = height - padTop - padBottom - gap * 2;
+    const priceHeight = Math.round(usable * 0.58);
+    const subHeight = Math.floor((usable - priceHeight) / 2);
+    const priceBottom = padTop + priceHeight;
+    const volumeTop = priceBottom + gap;
+    const volumeBottom = volumeTop + subHeight;
+    const amountTop = volumeBottom + gap;
+    const amountBottom = amountTop + subHeight;
+    return { padTop, padBottom, gap, priceBottom, volumeTop, volumeBottom, amountTop, amountBottom };
+  }
+
+  /**
+   * 渲染分时图：价格曲线在上，成交量和成交额柱状图依次排列在下方。
+   * @param {Array} points 分时点，含 price、volume（手）、amount（元）。
+   * @param {number} prevClose 昨收价，用作红涨绿跌的分界线。
+   * @param {number} viewCount 只显示最近的点数；0 表示全部。
+   * @param {number} width 图表宽度。
+   * @param {number} height 图表高度。
+   * @returns {string} SVG 标记。
+   */
   function detailChart(points, prevClose, viewCount, width, height) {
     if (!Array.isArray(points) || points.length < 2) {
       return '<div class="chart-empty">暂无分时数据</div>';
@@ -2009,9 +2038,11 @@
 
     const padLeft = 6;
     const padRight = 46;
-    const padTop = 12;
-    const padBottom = 20;
     const minuteStroke = webMode ? 1.8 : 1.4;
+    const layout = minuteLayout(height);
+    const padTop = layout.padTop;
+    const padBottom = layout.padBottom;
+    const priceBottom = layout.priceBottom;
 
     const base = Number(prevClose) > 0 ? Number(prevClose) : values[0];
     let min = Math.min(...values, base);
@@ -2026,19 +2057,19 @@
     max += padding;
 
     const x = index => padLeft + index * (width - padLeft - padRight) / (points.length - 1);
-    const y = value => padTop + (height - padTop - padBottom) * (1 - (value - min) / (max - min));
+    const y = value => padTop + (priceBottom - padTop) * (1 - (value - min) / (max - min));
     // 以昨收价（0%）为分界线：分界线以上红色，以下绿色
     const parts = splitLinePaths(values, base, x, y);
     const gradientId = 'dc' + Math.random().toString(36).slice(2, 8);
 
     const grid = [0, 1, 2, 3].map(index => {
-      const lineY = padTop + (height - padTop - padBottom) * index / 3;
+      const lineY = padTop + (priceBottom - padTop) * index / 3;
       return '<line x1="' + padLeft + '" y1="' + lineY.toFixed(1) + '" x2="' + (width - padRight) +
         '" y2="' + lineY.toFixed(1) + '" stroke="rgba(17,24,39,.06)"/>';
     }).join('');
 
     const labels = [max, (max + min) / 2, min].map((value, index) => {
-      const labelY = padTop + (height - padTop - padBottom) * index / 2 + 4;
+      const labelY = padTop + (priceBottom - padTop) * index / 2 + 4;
       return '<text x="' + (width - padRight + 6) + '" y="' + labelY.toFixed(1) +
         '" fill="#7c8698" font-size="10">' + value.toFixed(2) + '</text>';
     }).join('');
@@ -2057,6 +2088,37 @@
         '" r="2.6" fill="' + lastColor + '" style="filter:drop-shadow(0 0 3px ' + lastColor + ')"/>'
       : '<circle cx="' + lastX + '" cy="' + lastY + '" r="2.2" fill="' + lastColor + '"/>';
 
+    const plotWidth = width - padLeft - padRight;
+    const barWidth = Math.max(1, Math.min(3, plotWidth / (points.length - 1) * 0.62));
+    const volumes = points.map(point => Number(point.volume) || 0);
+    const amounts = points.map(point => Number(point.amount) || 0);
+
+    // 量能柱与上一分钟价格比较：上涨红色、下跌绿色，与价格曲线颜色一致
+    const bars = (series, maxValue, top, bottom) => points.map((point, index) => {
+      const value = series[index];
+      if (value <= 0) return '';
+      const center = x(index);
+      const barHeight = value / maxValue * (bottom - top);
+      const up = index === 0 ? values[index] >= base : values[index] >= values[index - 1];
+      return '<rect x="' + (center - barWidth / 2).toFixed(1) + '" y="' + (bottom - barHeight).toFixed(1) +
+        '" width="' + barWidth.toFixed(1) + '" height="' + barHeight.toFixed(1) +
+        '" fill="' + (up ? '#e14b4b' : '#0f9d67') + '" opacity=".3"/>';
+    }).join('');
+
+    const maxVolume = Math.max(...volumes);
+    const maxAmount = Math.max(...amounts);
+    const subHead = (title, valueText, top) =>
+      '<text x="' + padLeft + '" y="' + (top + 9) + '" fill="#7c8698" font-size="9">' + title + '</text>' +
+      '<text x="' + (width - 2) + '" y="' + (top + 9) + '" text-anchor="end" fill="#7c8698" font-size="9">' +
+      valueText + '</text>' +
+      '<line x1="' + padLeft + '" y1="' + (top + 11) + '" x2="' + (width - padRight) + '" y2="' + (top + 11) +
+      '" stroke="rgba(17,24,39,.06)"/>';
+
+    const volumeHtml = subHead('成交量(手)', maxVolume > 0 ? fmtBig(maxVolume) : '--', layout.volumeTop) +
+      bars(volumes, maxVolume > 0 ? maxVolume : 1, layout.volumeTop + 12, layout.volumeBottom);
+    const amountHtml = subHead('成交额(元)', maxAmount > 0 ? fmtBig(maxAmount) : '--', layout.amountTop) +
+      bars(amounts, maxAmount > 0 ? maxAmount : 1, layout.amountTop + 12, layout.amountBottom);
+
     return '<svg viewBox="0 0 ' + width + ' ' + height + '">' +
       '<defs>' + splitGradientDefs(gradientId) + '</defs>' +
       grid +
@@ -2069,6 +2131,8 @@
       '<path d="' + parts.up + '" fill="none" stroke="#e14b4b" stroke-width="' + minuteStroke +
       '" stroke-linejoin="round" stroke-linecap="round"/>' +
       labels +
+      volumeHtml +
+      amountHtml +
       '<text x="' + padLeft + '" y="' + (height - 5) + '" fill="#7c8698" font-size="10">' +
       esc(points[0].time || '') + '</text>' +
       '<text x="' + (width - padRight) + '" y="' + (height - 5) +
@@ -2336,12 +2400,16 @@
       index = Math.max(0, Math.min(data.length - 1, Math.round((sx - padLeft) / step)));
       centerX = padLeft + step * index;
       const point = data[index];
-      const y = val => padTop + (height - padTop - padBottom) * (1 - (val - min) / (max - min));
+      const layout = minuteLayout(height);
+      padTop = layout.padTop;
+      padBottom = layout.padBottom;
+      const y = val => padTop + (layout.priceBottom - padTop) * (1 - (val - min) / (max - min));
       valueY = y(Number(point.price));
       // 涨幅相对分时基准线（昨收；没有昨收时取首点），红涨绿跌
       const pct = base > 0 ? (Number(point.price) - base) / base * 100 : NaN;
       tip = '<b>' + esc(point.time || '') + '</b><br>价格 ' + fmt(point.price) +
-        '　涨幅 <span class="' + trendClass(pct) + '">' + pctText(pct) + '</span>';
+        '　涨幅 <span class="' + trendClass(pct) + '">' + pctText(pct) + '</span>' +
+        '<br>量 ' + fmtBig(point.volume) + '手　额 ' + fmtBig(point.amount) + '元';
     }
 
     const left = (rect.left - chartRect.left) + centerX / width * rect.width;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -200,6 +200,8 @@ namespace TaskbarWidget.App.Data
                     return result;
                 }
 
+                var lastVolume = 0d;
+                var lastAmount = 0d;
                 foreach (var row in rows)
                 {
                     if (row.Type != JTokenType.String)
@@ -225,10 +227,21 @@ namespace TaskbarWidget.App.Data
                         continue;
                     }
 
+                    // 腾讯分时返回当日累计成交量、成交额，这里换算为每分钟增量
+                    var totalVolume = parts.Length > 2 ? ParseDouble(parts[2]) : 0;
+                    var totalAmount = parts.Length > 3 ? ParseDouble(parts[3]) : 0;
+                    var volume = Math.Max(0, totalVolume - lastVolume);
+                    var amount = Math.Max(0, totalAmount - lastAmount);
+                    lastVolume = totalVolume;
+                    lastAmount = totalAmount;
+
+                    // 分时行格式：时间 价格 累计成交量(手) 累计成交额(元)
                     result.Points.Add(new TrendPoint
                     {
                         Time = parts[0].Substring(0, 2) + ":" + parts[0].Substring(2, 2),
-                        Price = price
+                        Price = price,
+                        Volume = volume,
+                        Amount = amount
                     });
                 }
             }

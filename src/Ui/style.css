@@ -1547,7 +1547,7 @@ body {
   position: relative;
   overflow: hidden;
   margin-top: 6px;
-  height: 240px;
+  height: 300px;
   border-radius: 12px;
   background: #f8fafd;
   border: 1px solid rgba(17, 24, 39, 0.055);
@@ -1620,11 +1620,20 @@ body {
 }
 
 .detail-stats {
-  margin-top: 10px;
+  margin-top: 8px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 7px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
 }
+
+/* 面板宽度有限，压缩指标块让 6 项在一行内显示 */
+.detail-stats .wx-stat {
+  min-width: 0;
+  padding: 3px 3px;
+}
+
+.detail-stats .wx-stat .k { font-size: 9px; }
+.detail-stats .wx-stat .v { font-size: 9px; letter-spacing: -0.01em; }
 
 .stat {
   padding: 7px 9px;

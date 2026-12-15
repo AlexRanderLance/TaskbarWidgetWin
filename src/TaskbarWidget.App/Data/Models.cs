@@ -474,6 +474,12 @@ namespace TaskbarWidget.App.Data
     {
         public string Time { get; set; } = string.Empty;
         public double Price { get; set; }
+
+        /// <summary>成交量，单位：手。</summary>
+        public double Volume { get; set; }
+
+        /// <summary>成交额，单位：元。</summary>
+        public double Amount { get; set; }
     }
 
     public sealed class Spark
