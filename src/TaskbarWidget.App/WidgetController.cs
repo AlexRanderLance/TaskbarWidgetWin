@@ -66,6 +66,9 @@ namespace TaskbarWidget.App
         private readonly DispatcherTimer _detailTimer;
         private readonly ClipboardHistory _clipboard = new ClipboardHistory();
 
+        /// <summary>定时电源调度器：锁屏 / 睡眠 / 休眠 / 关机，任务仅在程序运行期间有效。</summary>
+        private readonly PowerScheduler _power = new PowerScheduler();
+
         private List<Quote> _quotes = new List<Quote>();
         private readonly Dictionary<string, Spark> _sparks = new Dictionary<string, Spark>();
         private WeatherSnapshot _weather;
@@ -158,6 +161,11 @@ namespace TaskbarWidget.App
 
                 _ = PollDetailAsync();
             };
+
+            // 定时电源任务：状态变化推送给面板，执行结果以轻提示反馈
+            _power.StateChanged += PushPowerSchedule;
+            _power.Executed += action => Toast(PowerScheduler.LabelOf(action) + "已执行");
+            _power.Failed += text => Toast(text);
         }
 
         public void Start()
@@ -258,6 +266,7 @@ namespace TaskbarWidget.App
                 case "ready":
                     PushState();
                     PushClipboard();
+                    PushPowerSchedule();
                     break;
                 case "openDetail":
                     OpenDetail(Text(root, "secid"), Text(root, "period"));
@@ -317,7 +326,91 @@ namespace TaskbarWidget.App
                     WriteStrip();
                     PushState();
                     break;
+                case "getPowerSchedule":
+                    PushPowerSchedule();
+                    break;
+                case "setPowerSchedule":
+                    SetPowerSchedule(Text(root, "action"), root.Value<long?>("dueAt"));
+                    break;
+                case "cancelPowerSchedule":
+                    _power.Cancel();
+                    break;
             }
+        }
+
+        /// <summary>
+        /// 设定定时电源任务：校验操作名与执行时刻，通过后交给调度器（覆盖原有任务）。
+        /// </summary>
+        /// <param name="actionText">操作名：lock / sleep / hibernate / shutdown。</param>
+        /// <param name="dueAtMs">执行时刻的 Unix 毫秒时间戳。</param>
+        private void SetPowerSchedule(string actionText, long? dueAtMs)
+        {
+            PowerAction action;
+            if (!PowerScheduler.TryParseAction(actionText, out action))
+            {
+                Toast("不支持的定时操作");
+                return;
+            }
+
+            if (!dueAtMs.HasValue)
+            {
+                Toast("定时时间无效");
+                return;
+            }
+
+            DateTime dueAt;
+            try
+            {
+                dueAt = DateTimeOffset.FromUnixTimeMilliseconds(dueAtMs.Value).LocalDateTime;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                Toast("定时时间无效");
+                return;
+            }
+
+            var now = DateTime.Now;
+            if (dueAt <= now.AddSeconds(1))
+            {
+                Toast("定时时间必须晚于当前时间");
+                return;
+            }
+
+            if (dueAt > now.AddDays(7))
+            {
+                Toast("定时时间不能超过 7 天");
+                return;
+            }
+
+            _power.Schedule(action, dueAt);
+            Toast("已设定定时" + PowerScheduler.LabelOf(action) + "：" + dueAt.ToString("HH:mm"));
+        }
+
+        /// <summary>
+        /// 把当前定时任务状态推送给面板：没有任务时 active 为 false。
+        /// </summary>
+        private void PushPowerSchedule()
+        {
+            var has = _power.HasTask;
+            string action = null;
+            string label = null;
+            long? dueAt = null;
+            if (has)
+            {
+                action = _power.Action.Value.ToString().ToLowerInvariant();
+                label = PowerScheduler.LabelOf(_power.Action.Value);
+                dueAt = new DateTimeOffset(_power.DueAt).ToUnixTimeMilliseconds();
+            }
+
+            Emit(new
+            {
+                type = "powerSchedule",
+                active = has,
+                action = action,
+                label = label,
+                dueAt = dueAt,
+                remaining = _power.RemainingSeconds
+            });
         }
 
         /// <summary>
@@ -1896,6 +1989,7 @@ namespace TaskbarWidget.App
             _tencent.Dispose();
             _weatherClient.Dispose();
             _clipboard.Dispose();
+            _power.Dispose();
         }
     }
 }

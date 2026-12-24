@@ -64,7 +64,16 @@
   const TABS = [
     { key: 'stock', label: '股票', icon: 'stock' },
     { key: 'weather', label: '天气', icon: 'weather' },
-    { key: 'clipboard', label: '剪贴板', icon: 'clipboard' }
+    { key: 'clipboard', label: '剪贴板', icon: 'clipboard' },
+    { key: 'tools', label: '工具', icon: 'tools' }
+  ];
+
+  // 定时工具页支持的操作（与主机 PowerScheduler 的操作名一一对应）
+  const POWER_ACTIONS = [
+    { key: 'lock', label: '锁屏', icon: 'lock' },
+    { key: 'sleep', label: '睡眠', icon: 'sleep' },
+    { key: 'hibernate', label: '休眠', icon: 'hibernate' },
+    { key: 'shutdown', label: '关机', icon: 'shutdown' }
   ];
   const TAB_KEY = 'tw.tab';
 
@@ -98,6 +107,12 @@
   let detailStatus = null; // 分时数据的请求状态：{ secid, text }，只在图表尚无数据时作为占位提示显示
   let lastKline = null;
   let tab = 'stock';
+  let powerSchedule = null; // 主机下发的定时任务：{ action, label, dueAt, remaining }，无任务时为 null
+  let toolAction = 'lock'; // 工具页当前选择的操作
+  let toolMode = 'countdown'; // 工具页定时方式：countdown 倒计时 / at 指定时刻
+  let toolMinutes = 30; // 倒计时模式的分钟数
+  let toolAt = '18:00'; // 指定时刻模式的 HH:mm
+  let powerTickTimer = null; // 工具页剩余时间每秒刷新的计时器
   let animateNext = false;
   let clipItems = [];
   let clipLoaded = false;
@@ -203,6 +218,22 @@
     return number.toFixed(0) + (suffix || '');
   }
 
+  /**
+   * 按亿、万、千三个量级格式化大数值，用于 K 线提示中的成交量和成交额。
+   * @param {number} value 原始数值。
+   * @param {string} [unit] 单位文字，如「手」「股」「元」。
+   * @returns {string} 形如 3.45亿元、1234.56万手、12.34千股；数据缺失时返回 --。
+   */
+  function fmtUnit(value, unit) {
+    const number = Number(value);
+    const suffix = unit || '';
+    if (!Number.isFinite(number) || number <= 0) return '--';
+    if (number >= 1e8) return (number / 1e8).toFixed(2) + '亿' + suffix;
+    if (number >= 1e4) return (number / 1e4).toFixed(2) + '万' + suffix;
+    if (number >= 1e3) return (number / 1e3).toFixed(2) + '千' + suffix;
+    return number.toFixed(0) + suffix;
+  }
+
   function timeText(value) {
     if (!value) return '';
     const date = new Date(value);
@@ -296,7 +327,13 @@
     drop: '<path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/>',
     wind: '<path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7a2.5 2.5 0 1 1-2.5 2.5"/>',
     umbrella: '<path d="M12 3a9 9 0 0 1 9 9H3a9 9 0 0 1 9-9z"/><path d="M12 12v6a2 2 0 0 0 4 0"/>',
-    sunrise: '<path d="M12 9a5 5 0 0 0-5 5h10a5 5 0 0 0-5-5z"/><path d="M12 3v2M5.6 6.6l1.4 1.4M18.4 6.6L17 8M3 17h18M3 21h18"/>'
+    sunrise: '<path d="M12 9a5 5 0 0 0-5 5h10a5 5 0 0 0-5-5z"/><path d="M12 3v2M5.6 6.6l1.4 1.4M18.4 6.6L17 8M3 17h18M3 21h18"/>',
+    // 工具页签与定时操作
+    tools: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5v4.5l3 1.8"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    sleep: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+    hibernate: '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>',
+    shutdown: '<path d="M12 3v8"/><path d="M6.6 6.2a8 8 0 1 0 10.8 0"/>'
   };
 
   /**
@@ -664,7 +701,7 @@
   }
 
   /**
-   * 渲染根视图：按当前页签分发到股票 / 天气 / 剪贴板页面，并同步页签栏状态。
+   * 渲染根视图：按当前页签分发到股票 / 天气 / 剪贴板 / 工具页面，并同步页签栏状态。
    */
   function renderHome() {
     if (webMode) {
@@ -674,6 +711,7 @@
 
     if (tab === 'weather') renderWeatherTab();
     else if (tab === 'clipboard') renderClipboardTab();
+    else if (tab === 'tools') renderToolsTab();
     else renderStockTab();
     syncTabbar();
   }
@@ -969,7 +1007,7 @@
 
   /**
    * 读取上次停留的页签；浏览器独立视图固定为股票页，读取失败时返回默认值。
-   * @returns {string} stock / weather / clipboard。
+   * @returns {string} stock / weather / clipboard / tools。
    */
   function loadTab() {
     if (webMode) return 'stock';
@@ -995,7 +1033,7 @@
 
   /**
    * 切换页签：若正处在详情等二级视图，先通知主机结束详情；随后重置页内临时状态并重新渲染。
-   * @param {string} next 目标页签：stock / weather / clipboard。
+   * @param {string} next 目标页签：stock / weather / clipboard / tools。
    */
   function switchTab(next) {
     if (next === tab || !TABS.some(item => item.key === next)) return;
@@ -1018,6 +1056,12 @@
     saveTab();
 
     if (tab === 'clipboard') bridge.post({ type: 'getClipboard' });
+    if (tab === 'tools') {
+      // 切到工具页时向主机索取当前任务，避免错过面板关闭期间的状态变化
+      bridge.post({ type: 'getPowerSchedule' });
+    } else {
+      stopPowerTick();
+    }
     renderHome();
   }
 
@@ -1045,6 +1089,214 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+  }
+
+  // ---------------------------------------------------------------- tools tab
+
+  /**
+   * 把秒数格式化为 HH:mm:ss。
+   * @param {number} seconds 剩余秒数。
+   * @returns {string} 倒计时文本。
+   */
+  function remainText(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const pad = value => String(value).padStart(2, '0');
+    return pad(Math.floor(total / 3600)) + ':' +
+      pad(Math.floor((total % 3600) / 60)) + ':' + pad(total % 60);
+  }
+
+  /**
+   * 把任务执行时刻格式化为「今天 18:30」「明天 08:00」或「12月26日 09:00」。
+   * @param {number} dueAt 执行时刻的毫秒时间戳。
+   * @returns {string} 可读时间文本。
+   */
+  function dueText(dueAt) {
+    const date = new Date(Number(dueAt));
+    if (!Number.isFinite(date.getTime())) return '--';
+    const pad = value => String(value).padStart(2, '0');
+    const hm = pad(date.getHours()) + ':' + pad(date.getMinutes());
+    const today = new Date();
+    const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+    const days = Math.round((dayStart - todayStart) / 86400000);
+    if (days === 0) return '今天 ' + hm;
+    if (days === 1) return '明天 ' + hm;
+    return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + hm;
+  }
+
+  /**
+   * 停止工具页的剩余时间刷新计时器。
+   */
+  function stopPowerTick() {
+    if (powerTickTimer) {
+      clearInterval(powerTickTimer);
+      powerTickTimer = null;
+    }
+  }
+
+  /**
+   * 刷新工具页任务卡片上的剩余时间；任务卡片不在页面上时自动停止计时。
+   */
+  function updatePowerRemain() {
+    const el = document.getElementById('toolRemain');
+    if (!el) {
+      stopPowerTick();
+      return;
+    }
+
+    if (!powerSchedule) return;
+    const remain = powerSchedule.dueAt - Date.now();
+    el.textContent = remainText(remain / 1000);
+    // 剩余不足 1 分钟时标红提醒
+    el.classList.toggle('soon', remain <= 60000);
+  }
+
+  /**
+   * 启动工具页的每秒倒计时刷新。
+   */
+  function startPowerTick() {
+    stopPowerTick();
+    updatePowerRemain();
+    powerTickTimer = setInterval(updatePowerRemain, 1000);
+  }
+
+  /**
+   * 渲染工具页：定时任务卡片、操作选择、定时方式与开始 / 取消按钮。
+   */
+  function renderToolsTab() {
+    const actions = POWER_ACTIONS.map(item =>
+      '<button class="tool-action' + (item.key === toolAction ? ' active' : '') +
+      '" data-action="' + item.key + '">' + icon(item.icon) + '<span>' + item.label + '</span></button>'
+    ).join('');
+
+    const task = powerSchedule
+      ? '<div class="tool-task">' +
+          '<div class="tool-task-main">' +
+            '<div class="tool-task-title">' + esc(powerSchedule.label) +
+              '<span class="tool-task-at">' + esc(dueText(powerSchedule.dueAt)) + '</span></div>' +
+            '<div class="tool-task-remain" id="toolRemain">' + remainText(powerSchedule.remaining) + '</div>' +
+          '</div>' +
+          '<button id="cancelScheduleBtn" class="tool-cancel">取消</button>' +
+        '</div>'
+      : '<div class="tool-task empty">' + icon('tools') + '<span>未设定定时任务</span></div>';
+
+    const fields = toolMode === 'countdown'
+      ? '<div class="tool-count">' +
+          '<input id="toolMinutes" type="number" min="1" max="10080" value="' + (Number(toolMinutes) || 30) + '">' +
+          '<span>分钟后执行</span>' +
+        '</div>' +
+        '<div class="tool-quick">' + [15, 30, 60, 120].map(minutes =>
+          '<button class="tool-quick-btn' + (minutes === Number(toolMinutes) ? ' active' : '') +
+          '" data-min="' + minutes + '">' + minutes + ' 分钟</button>').join('') + '</div>'
+      : '<div class="tool-count">' +
+          '<input id="toolAt" type="time" value="' + esc(toolAt) + '">' +
+          '<span>执行时刻</span>' +
+        '</div>' +
+        '<div class="tool-hint">已过的时间自动按明天计算</div>';
+
+    app.innerHTML =
+      '<div class="home"><section class="card view-card tools-card">' +
+        '<div class="tools-head">' +
+          '<div class="tools-title">定时工具</div>' +
+          '<div class="tools-sub">到点自动执行，关闭面板不影响计时</div>' +
+        '</div>' +
+        '<div class="tools-body">' +
+          task +
+          '<div class="tools-label">操作</div>' +
+          '<div class="tool-actions">' + actions + '</div>' +
+          '<div class="tools-label">定时方式</div>' +
+          '<div class="tool-modes">' +
+            '<button class="tool-mode' + (toolMode === 'countdown' ? ' active' : '') +
+              '" data-mode="countdown">倒计时</button>' +
+            '<button class="tool-mode' + (toolMode === 'at' ? ' active' : '') +
+              '" data-mode="at">指定时刻</button>' +
+          '</div>' +
+          '<div class="tool-fields">' + fields + '</div>' +
+          '<button id="scheduleBtn" class="tool-primary">开始计时</button>' +
+          '<div class="tools-tip">定时任务仅在 TaskbarWidget 运行期间有效；' +
+            '睡眠、休眠或关机前请先保存工作。</div>' +
+        '</div>' +
+      '</section></div>';
+
+    if (powerSchedule) startPowerTick();
+  }
+
+  /**
+   * 提交定时任务：按当前模式计算执行时刻（毫秒时间戳）并发送给主机。
+   */
+  function submitPowerSchedule() {
+    let dueAt = 0;
+    if (toolMode === 'countdown') {
+      const minutes = Math.floor(Number(toolMinutes));
+      if (!Number.isFinite(minutes) || minutes < 1) {
+        showToast('请输入 1 分钟以上的倒计时');
+        return;
+      }
+
+      if (minutes > 10080) {
+        showToast('倒计时不能超过 7 天');
+        return;
+      }
+
+      dueAt = Date.now() + minutes * 60000;
+    } else {
+      const match = /^(\d{1,2}):(\d{2})$/.exec(toolAt || '');
+      if (!match) {
+        showToast('请输入 HH:mm 格式的时间');
+        return;
+      }
+
+      const hours = Number(match[1]);
+      const minutes = Number(match[2]);
+      if (hours > 23 || minutes > 59) {
+        showToast('时间格式不正确');
+        return;
+      }
+
+      const at = new Date();
+      at.setHours(hours, minutes, 0, 0);
+      // 今天的时间已过则顺延到明天
+      if (at.getTime() <= Date.now() + 1000) at.setDate(at.getDate() + 1);
+      dueAt = at.getTime();
+    }
+
+    bridge.post({ type: 'setPowerSchedule', action: toolAction, dueAt });
+  }
+
+  /**
+   * 工具页点击处理：操作选择、定时方式切换、快捷分钟数、开始计时与取消任务。
+   * @param {Event} event 点击事件。
+   */
+  function handleToolsClick(event) {
+    const action = event.target.closest('.tool-action[data-action]');
+    if (action) {
+      toolAction = action.dataset.action;
+      renderToolsTab();
+      return;
+    }
+
+    const mode = event.target.closest('.tool-mode[data-mode]');
+    if (mode) {
+      toolMode = mode.dataset.mode;
+      renderToolsTab();
+      return;
+    }
+
+    const quick = event.target.closest('.tool-quick-btn[data-min]');
+    if (quick) {
+      toolMinutes = Number(quick.dataset.min);
+      renderToolsTab();
+      return;
+    }
+
+    if (event.target.closest('#scheduleBtn')) {
+      submitPowerSchedule();
+      return;
+    }
+
+    if (event.target.closest('#cancelScheduleBtn')) {
+      bridge.post({ type: 'cancelPowerSchedule' });
+    }
   }
 
   // ---------------------------------------------------------------- weather tab
@@ -2366,9 +2618,18 @@
       const point = data[index];
       const y = val => padTop + (priceBottom - padTop) * (1 - (val - min) / (max - min));
       valueY = y(Number(point.close));
+      // 成交量单位：A股为手（1手=100股），港股、美股为股；成交额按当根 K 线的均价估算
+      const cnMarket = marketKey(detailSecid) === 'cn';
+      const volume = Number(point.volume) || 0;
+      const shares = cnMarket ? volume * 100 : volume;
+      const avgPrice = (Number(point.open) + Number(point.high) +
+        Number(point.low) + Number(point.close)) / 4;
+      const amount = avgPrice > 0 ? shares * avgPrice : 0;
       tip = '<b>' + esc(point.date) + '</b><br>' +
         '开 ' + fmt(point.open) + '　高 ' + fmt(point.high) + '<br>' +
-        '低 ' + fmt(point.low) + '　收 ' + fmt(point.close);
+        '低 ' + fmt(point.low) + '　收 ' + fmt(point.close) + '<br>' +
+        '成交量 ' + fmtUnit(volume, cnMarket ? '手' : '股') +
+        '　成交额 ' + fmtUnit(amount, '元');
 
       const fullIndex = range.start + index;
       const maParts = MA_CONFIG.map(config => {
@@ -2718,9 +2979,14 @@
     }
 
     if (view === 'home') {
-      // 剪贴板页的点击单独分发
+      // 剪贴板页、工具页的点击单独分发
       if (tab === 'clipboard') {
         handleClipboardClick(event);
+        return;
+      }
+
+      if (tab === 'tools') {
+        handleToolsClick(event);
         return;
       }
 
@@ -3437,6 +3703,18 @@
     });
   }
 
+  // 工具页输入：分钟数与指定时刻即时保存到状态变量，供重绘后恢复
+  app.addEventListener('input', event => {
+    if (event.target.id === 'toolMinutes') {
+      toolMinutes = Number(event.target.value) || 0;
+      return;
+    }
+
+    if (event.target.id === 'toolAt') {
+      toolAt = event.target.value || '18:00';
+    }
+  });
+
   document.addEventListener('contextmenu', event => event.preventDefault());
 
   document.addEventListener('mousemove', event => {
@@ -3576,6 +3854,19 @@
       clipMax = Number(message.max) > 0 ? Number(message.max) : 100;
       clipLoaded = true;
       if (view === 'home' && tab === 'clipboard') syncClipboardView();
+      return;
+    }
+
+    if (message.type === 'powerSchedule') {
+      powerSchedule = message.active
+        ? {
+            action: message.action || '',
+            label: message.label || '定时操作',
+            dueAt: Number(message.dueAt) || 0,
+            remaining: Number(message.remaining) || 0
+          }
+        : null;
+      if (view === 'home' && tab === 'tools') renderToolsTab();
       return;
     }
 
